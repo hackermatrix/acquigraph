@@ -21,11 +21,11 @@ def get_service() -> Generator[Neo4jService, None, None]:
 
 @router.get("", response_model=GraphResponse)
 def get_full_graph(
-    project_id: Optional[str] = Query(None),
+    project_id: Optional[str] = Query(None, alias="project_id"),
     svc: Neo4jService = Depends(get_service),
 ):
-    """Return every node and relationship, optionally filtered to a project."""
-    return svc.get_full_graph(project_id=project_id)
+    """Return every node and relationship, optionally scoped to a project."""
+    return svc.get_full_graph(project_uid=project_id)
 
 
 @router.post("/import", response_model=GraphResponse)

@@ -128,7 +128,7 @@ class RiskEngine:
     # 2. Upward risk propagation
     # ------------------------------------------------------------------
 
-    def propagate_risk(self) -> None:
+    def propagate_risk(self, project_uid: Optional[str] = None) -> None:
         """
         Walk the graph bottom-up and recalculate every node's risk_score.
 
@@ -138,9 +138,19 @@ class RiskEngine:
           3. parent_score = max(own_score, avg_children * 1.2), capped at 10.
           4. If any child is critical, parent is forced to at least 'high'.
           5. Repeat until no parent nodes remain (handles multi-level chains).
+
+        When project_uid is given, only nodes BELONGS_TO that project are scored.
         """
         # Step 1 — score every node individually first
-        all_uids = self._session.run("MATCH (n) RETURN n.uid AS uid")
+        if project_uid:
+            all_uids = self._session.run(
+                "MATCH (n)-[:BELONGS_TO]->(p:Project {uid: $uid}) RETURN n.uid AS uid",
+                uid=project_uid,
+            )
+        else:
+            all_uids = self._session.run(
+                "MATCH (n) WHERE NOT n:Project AND n.uid IS NOT NULL RETURN n.uid AS uid"
+            )
         for record in all_uids:
             try:
                 self.calculate_node_risk(record["uid"])
@@ -185,28 +195,38 @@ class RiskEngine:
     # 3. Risk summary
     # ------------------------------------------------------------------
 
-    def get_risk_summary(self) -> RiskSummary:
+    def get_risk_summary(self, project_uid: Optional[str] = None) -> RiskSummary:
         """Return aggregate risk counts and the top-5 highest-risk nodes."""
-        counts_result = self._session.run("""
-            MATCH (n)
-            WHERE n.uid IS NOT NULL
-            RETURN
-                count(n)                                        AS total,
-                count(CASE WHEN n.risk = 'critical' THEN 1 END) AS critical,
-                count(CASE WHEN n.risk = 'high'     THEN 1 END) AS high,
-                count(CASE WHEN n.risk = 'medium'   THEN 1 END) AS medium,
-                count(CASE WHEN n.risk = 'low'      THEN 1 END) AS low
-        """)
+        if project_uid:
+            match_clause = (
+                "MATCH (n)-[:BELONGS_TO]->(p:Project {uid: $uid}) "
+                "WHERE n.uid IS NOT NULL"
+            )
+            params: dict = {"uid": project_uid}
+        else:
+            match_clause = "MATCH (n) WHERE n.uid IS NOT NULL AND NOT n:Project"
+            params = {}
+
+        counts_result = self._session.run(
+            f"{match_clause} "
+            "RETURN "
+            "count(n)                                        AS total, "
+            "count(CASE WHEN n.risk = 'critical' THEN 1 END) AS critical, "
+            "count(CASE WHEN n.risk = 'high'     THEN 1 END) AS high, "
+            "count(CASE WHEN n.risk = 'medium'   THEN 1 END) AS medium, "
+            "count(CASE WHEN n.risk = 'low'      THEN 1 END) AS low",
+            **params,
+        )
         counts = counts_result.single()
 
-        top_result = self._session.run("""
-            MATCH (n)
-            WHERE n.uid IS NOT NULL AND n.risk_score IS NOT NULL
-            RETURN n.uid AS uid, n.label AS label,
-                   n.risk AS risk, n.risk_score AS score
-            ORDER BY n.risk_score DESC
-            LIMIT 5
-        """)
+        top_result = self._session.run(
+            f"{match_clause} AND n.risk_score IS NOT NULL "
+            "RETURN n.uid AS uid, n.label AS label, "
+            "       n.risk AS risk, n.risk_score AS score "
+            "ORDER BY n.risk_score DESC "
+            "LIMIT 5",
+            **params,
+        )
 
         top_risks: list[RiskScore] = []
         for r in top_result:

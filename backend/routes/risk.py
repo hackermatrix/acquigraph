@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Generator
+from typing import Generator, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from database import db
 from models.risk import RiskScore, RiskSummary
@@ -24,9 +24,12 @@ def get_service() -> Generator[Neo4jService, None, None]:
 
 
 @router.get("/summary", response_model=RiskSummary)
-def risk_summary(engine: RiskEngine = Depends(get_engine)):
+def risk_summary(
+    project_id: Optional[str] = Query(None),
+    engine: RiskEngine = Depends(get_engine),
+):
     """Return aggregate risk counts and the top-5 highest-risk nodes."""
-    return engine.get_risk_summary()
+    return engine.get_risk_summary(project_uid=project_id)
 
 
 @router.get("/node/{uid}", response_model=RiskScore)
@@ -39,15 +42,18 @@ def node_risk(uid: str, engine: RiskEngine = Depends(get_engine)):
 
 
 @router.post("/propagate", response_model=RiskSummary)
-def propagate_risk(engine: RiskEngine = Depends(get_engine)):
+def propagate_risk(
+    project_id: Optional[str] = Query(None),
+    engine: RiskEngine = Depends(get_engine),
+):
     """
-    Trigger a full risk recalculation across the entire graph.
+    Trigger a full risk recalculation, optionally scoped to one project.
 
     Walks from leaf nodes upward through OWNS/ACQUIRED chains,
     blending child scores into parent scores. Returns the updated summary.
     """
-    engine.propagate_risk()
-    return engine.get_risk_summary()
+    engine.propagate_risk(project_uid=project_id)
+    return engine.get_risk_summary(project_uid=project_id)
 
 
 @router.get("/attack-paths/{uid}")

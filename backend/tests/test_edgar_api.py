@@ -99,13 +99,18 @@ def _make_edgar_service(**method_returns) -> MagicMock:
 @pytest.fixture()
 def cleanup_test_cik():
     """
-    Delete all Neo4j nodes whose metadata JSON contains the test CIK string.
+    Delete all Neo4j nodes whose metadata JSON contains the test CIK string,
+    plus the :Project node created for this import.
     Runs after each test that uses this fixture.
     """
     yield
     with db.get_session() as session:
         session.run(
             "MATCH (n) WHERE n.metadata CONTAINS $cik DETACH DELETE n",
+            cik=_TEST_CIK,
+        )
+        session.run(
+            "MATCH (p:Project {cik: $cik}) DETACH DELETE p",
             cik=_TEST_CIK,
         )
 

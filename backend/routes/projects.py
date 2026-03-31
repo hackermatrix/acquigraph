@@ -13,7 +13,7 @@ from typing import Generator
 from fastapi import APIRouter, Depends, HTTPException
 
 from database import db
-from models.graph import NodeCreate, NodeType, ProjectCreate, ProjectResponse, RiskLevel
+from models.project import ProjectCreate, ProjectResponse
 from services.neo4j_service import Neo4jService
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -33,32 +33,19 @@ def list_projects(svc: Neo4jService = Depends(get_service)):
 @router.post("", response_model=ProjectResponse, status_code=201)
 def create_project(data: ProjectCreate, svc: Neo4jService = Depends(get_service)):
     """
-    Manually create a project by creating a root :Company node
-    and self-stamping its project_id.
+    Manually create a :Project node.
 
-    For EDGAR-sourced projects use POST /api/edgar/import/{cik} instead.
+    For EDGAR-sourced projects use POST /api/edgar/import/{cik} instead —
+    that pipeline creates the project and all subsidiary nodes automatically.
     """
-    node = svc.create_node(NodeCreate(
-        label=data.name,
-        type=NodeType.company,
-        risk=RiskLevel.low,
-        details=f"Project: {data.name}" + (f" | CIK: {data.cik}" if data.cik else ""),
-        metadata={"cik": data.cik, "source": "manual"} if data.cik else {"source": "manual"},
-    ))
-    # Self-stamp: project_id = own uid makes this node the project root
-    svc.set_project_id(node.uid, node.uid)
-
-    project = svc.get_project(node.uid)
-    if project is None:
-        raise HTTPException(status_code=500, detail="Project created but could not be retrieved.")
-    return project
+    return svc.create_project(data)
 
 
 @router.delete("/{uid}", status_code=200)
 def delete_project(uid: str, svc: Neo4jService = Depends(get_service)):
     """
-    Delete a project and every node that belongs to it (DETACH DELETE).
-    This is irreversible.
+    Delete a project and every node that BELONGS_TO it (DETACH DELETE).
+    Irreversible — all member nodes and their relationships are removed.
     """
     project = svc.get_project(uid)
     if project is None:

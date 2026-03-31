@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from database import db
 from models.graph import EdgeCreate, EdgeType, NodeCreate, NodeType, RiskLevel
+from models.project import ProjectCreate
 from services.neo4j_service import Neo4jService
 from services.risk_engine import RiskEngine
 
@@ -24,12 +25,13 @@ from services.risk_engine import RiskEngine
 # ---------------------------------------------------------------------------
 
 _SCHEMA_STATEMENTS = [
-    "CREATE CONSTRAINT node_uid   IF NOT EXISTS FOR (n:Company)    REQUIRE n.uid IS UNIQUE",
-    "CREATE CONSTRAINT sub_uid    IF NOT EXISTS FOR (n:Subsidiary)  REQUIRE n.uid IS UNIQUE",
-    "CREATE CONSTRAINT domain_uid IF NOT EXISTS FOR (n:Domain)      REQUIRE n.uid IS UNIQUE",
-    "CREATE CONSTRAINT ip_uid     IF NOT EXISTS FOR (n:IPRange)     REQUIRE n.uid IS UNIQUE",
-    "CREATE CONSTRAINT cloud_uid  IF NOT EXISTS FOR (n:CloudAsset)  REQUIRE n.uid IS UNIQUE",
-    "CREATE CONSTRAINT vendor_uid IF NOT EXISTS FOR (n:Vendor)      REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT node_uid    IF NOT EXISTS FOR (n:Company)    REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT sub_uid     IF NOT EXISTS FOR (n:Subsidiary)  REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT domain_uid  IF NOT EXISTS FOR (n:Domain)      REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT ip_uid      IF NOT EXISTS FOR (n:IPRange)     REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT cloud_uid   IF NOT EXISTS FOR (n:CloudAsset)  REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT vendor_uid  IF NOT EXISTS FOR (n:Vendor)      REQUIRE n.uid IS UNIQUE",
+    "CREATE CONSTRAINT project_uid IF NOT EXISTS FOR (p:Project)     REQUIRE p.uid IS UNIQUE",
     "CREATE INDEX node_risk IF NOT EXISTS FOR (n:Company) ON (n.risk)",
 ]
 
@@ -203,13 +205,36 @@ def apply_schema(session) -> None:
 
 
 def seed(session) -> dict[str, str]:
-    """Create all nodes and edges. Returns key → uid mapping."""
+    """
+    Create the Demo Project, all sample nodes linked to it, and all edges.
+    Returns a key → uid mapping.
+    """
     svc = Neo4jService(session)
     uid_map: dict[str, str] = {}
 
+    # ---- Create the Demo Project ----
+    print("\n  Creating Demo Project...")
+    project = svc.create_project(ProjectCreate(
+        name="Apex Corp",
+        industry="Technology",
+        sic_code="7372",
+    ))
+    print(f"    [:Project] uid={project.uid}")
+
+    # ---- Create nodes and link each to the project via BELONGS_TO ----
     print("\n  Creating nodes...")
     for entry in _NODES:
-        node = svc.create_node(entry["data"])
+        node_data = entry["data"]
+        # Inject project_id so create_node automatically wires BELONGS_TO
+        node_data_with_project = NodeCreate(
+            label=node_data.label,
+            type=node_data.type,
+            risk=node_data.risk,
+            details=node_data.details,
+            metadata=node_data.metadata,
+            project_id=project.uid,
+        )
+        node = svc.create_node(node_data_with_project)
         uid_map[entry["key"]] = node.uid
         print(f"    [{node.type.value:12s}] {node.label}")
 
@@ -225,13 +250,14 @@ def seed(session) -> dict[str, str]:
         )
         print(f"    {edge_def['src']:16s} --[{edge_def['type'].value}]--> {edge_def['tgt']}")
 
+    uid_map["__project__"] = project.uid
     return uid_map
 
 
-def propagate(session) -> None:
+def propagate(session, project_uid: str | None = None) -> None:
     print("\n  Running risk propagation...")
     engine = RiskEngine(session)
-    engine.propagate_risk()
+    engine.propagate_risk(project_uid=project_uid)
     summary = engine.get_risk_summary()
     print(f"  Risk summary after propagation:")
     print(f"    Total nodes : {summary.total_nodes}")
@@ -286,7 +312,7 @@ def main() -> None:
         uid_map = seed(session)
 
         print("\n[5/5] Propagating risk scores...")
-        propagate(session)
+        propagate(session, project_uid=uid_map.get("__project__"))
 
         export_json(session, uid_map)
 

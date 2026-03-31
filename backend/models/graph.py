@@ -60,21 +60,6 @@ class NodeResponse(BaseModel):
         return round(max(0.0, min(10.0, float(v))), 2)
 
 
-class ProjectCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=255)
-    company_name: str = ""
-    cik: str = ""
-
-
-class ProjectResponse(BaseModel):
-    uid: str
-    name: str
-    company_name: str = ""
-    cik: str = ""
-    created_at: Optional[datetime] = None
-    node_count: int = 0
-
-
 class EdgeCreate(BaseModel):
     source_uid: str = Field(..., min_length=1)
     target_uid: str = Field(..., min_length=1)

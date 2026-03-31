@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from database import db
 from models.graph import EdgeCreate, EdgeType, NodeCreate, NodeType, RiskLevel
+from models.project import ProjectCreate
 from services.edgar_service import EdgarService
 from services.edgar_parser import parse_exhibit_21
 from services.neo4j_service import Neo4jService
@@ -196,12 +197,18 @@ async def import_company(cik: str):
         if not company_data:
             raise HTTPException(status_code=404, detail=f"CIK '{cik}' not found on EDGAR.")
 
-        # ---- Step 2: create Company node in Neo4j; stamp as project root ----
-        company_node = _upsert_company(company_data)
-        # Self-stamp project_id so this company becomes a project root
+        # ---- Step 2: create (or reuse) a :Project node for this CIK ----
         with db.get_session() as _s:
-            from services.neo4j_service import Neo4jService as _Svc
-            _Svc(_s).set_project_id(company_node.uid, company_node.uid)
+            project = Neo4jService(_s).upsert_project_by_cik(ProjectCreate(
+                name=company_data["name"],
+                cik=company_data["cik"],
+                ticker=company_data["tickers"][0] if company_data["tickers"] else None,
+                industry=company_data.get("sic_description"),
+                sic_code=company_data.get("sic"),
+            ))
+
+        # ---- Step 3: create Company node and link it to the project ----
+        company_node = _upsert_company(company_data, project_uid=project.uid)
 
         # ---- Step 3: find most recent 10-K ----
         try:
@@ -263,7 +270,7 @@ async def import_company(cik: str):
             try:
                 sub_node, edge = _create_subsidiary(
                     company_node.uid, sub, company_data,
-                    project_id=company_node.uid,
+                    project_uid=project.uid,
                 )
                 created.append(EdgarImportedSubsidiary(
                     name=sub_node.label,
@@ -273,10 +280,10 @@ async def import_company(cik: str):
             except Exception as exc:
                 warnings.append(f"Failed to import subsidiary '{sub.get('name', '?')}': {exc}")
 
-    # ---- Step 7: run risk propagation ----
+    # ---- Step 7: run risk propagation scoped to this project ----
     try:
         with db.get_session() as session:
-            RiskEngine(session).propagate_risk()
+            RiskEngine(session).propagate_risk(project_uid=project.uid)
     except Exception as exc:
         warnings.append(f"Risk propagation failed: {exc}")
 
@@ -339,11 +346,11 @@ async def get_acquisitions(cik: str):
 # Private helpers
 # ---------------------------------------------------------------------------
 
-def _upsert_company(company_data: dict):
+def _upsert_company(company_data: dict, project_uid: Optional[str] = None):
     """
-    Create a :Company node in Neo4j, or return the existing one if
-    a node with this ticker/CIK already exists.
-    Uses the CIK as part of metadata so it can be looked up later.
+    Create a :Company node in Neo4j, or return the existing one if a node
+    with this CIK already exists.  Always ensures a BELONGS_TO edge to the
+    given project.
     """
     cik    = company_data["cik"]
     name   = company_data["name"]
@@ -360,7 +367,10 @@ def _upsert_company(company_data: dict):
 
         if existing:
             from services.neo4j_service import _parse_node
-            return _parse_node(existing["n"])
+            node = _parse_node(existing["n"])
+            if project_uid:
+                svc.link_node_to_project(node.uid, project_uid)
+            return node
 
         return svc.create_node(NodeCreate(
             label=name,
@@ -374,6 +384,7 @@ def _upsert_company(company_data: dict):
                 "sic_description": company_data.get("sic_description", ""),
                 "source":          "edgar",
             },
+            project_id=project_uid,
         ))
 
 
@@ -381,9 +392,9 @@ def _create_subsidiary(
     company_uid: str,
     sub: dict,
     company_data: dict,
-    project_id: Optional[str] = None,
+    project_uid: Optional[str] = None,
 ):
-    """Create a :Subsidiary node and [:ACQUIRED] edge from the parent Company."""
+    """Create a :Subsidiary node, wire it to the project, and add the ACQUIRED edge."""
     with db.get_session() as session:
         svc = Neo4jService(session)
 
@@ -400,7 +411,7 @@ def _create_subsidiary(
                 "parent_cik":   company_data["cik"],
                 "source":       "edgar_exhibit_21",
             },
-            project_id=project_id,
+            project_id=project_uid,
         ))
 
         edge = svc.create_edge(EdgeCreate(

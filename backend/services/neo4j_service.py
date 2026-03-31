@@ -15,11 +15,10 @@ from models.graph import (
     NodeCreate,
     NodeResponse,
     NodeType,
-    ProjectCreate,
-    ProjectResponse,
     RiskLevel,
     new_uid,
 )
+from models.project import ProjectCreate, ProjectListItem, ProjectResponse
 
 # Map NodeType enum values to Neo4j label strings
 _NODE_LABEL: dict[str, str] = {
@@ -97,6 +96,27 @@ def _parse_edge(record_rel, source_uid: str, target_uid: str) -> EdgeResponse:
     )
 
 
+def _parse_project(record_node, node_count: int = 0, edge_count: int = 0) -> ProjectResponse:
+    """Convert a neo4j :Project node to a ProjectResponse."""
+    props = dict(record_node)
+
+    def _to_native(v):
+        return v.to_native() if hasattr(v, "to_native") else v
+
+    return ProjectResponse(
+        uid=props["uid"],
+        name=props.get("name", ""),
+        cik=props.get("cik") or None,
+        ticker=props.get("ticker") or None,
+        industry=props.get("industry") or None,
+        sic_code=props.get("sic_code") or None,
+        created_at=_to_native(props.get("created_at")),
+        updated_at=_to_native(props.get("updated_at")),
+        node_count=node_count,
+        edge_count=edge_count,
+    )
+
+
 class Neo4jService:
     """All Cypher queries for AcquiGraph. No raw Cypher outside this class."""
 
@@ -138,7 +158,19 @@ class Neo4jService:
         record = result.single()
         if record is None:
             raise Neo4jError("Node creation returned no record.")
-        return _parse_node(record["n"])
+
+        node = _parse_node(record["n"])
+
+        # Wire up BELONGS_TO relationship when a project uid is provided
+        if data.project_id:
+            self._session.run(
+                "MATCH (n {uid: $node_uid}), (p:Project {uid: $proj_uid}) "
+                "MERGE (n)-[:BELONGS_TO]->(p)",
+                node_uid=node.uid,
+                proj_uid=data.project_id,
+            )
+
+        return node
 
     def get_node(self, uid: str) -> Optional[NodeResponse]:
         """MATCH a single node by uid. Returns None if not found."""
@@ -231,11 +263,11 @@ class Neo4jService:
         self,
         node_type: Optional[NodeType] = None,
         risk: Optional[RiskLevel] = None,
-        project_id: Optional[str] = None,
+        project_uid: Optional[str] = None,
     ) -> list[NodeResponse]:
         """Return all nodes, optionally filtered by type, risk level, and/or project."""
-        filters: list[str] = []
         params: dict = {}
+        filters: list[str] = []
 
         if node_type is not None:
             filters.append("n.type = $type")
@@ -243,12 +275,20 @@ class Neo4jService:
         if risk is not None:
             filters.append("n.risk = $risk")
             params["risk"] = risk.value
-        if project_id is not None:
-            filters.append("n.project_id = $project_id")
-            params["project_id"] = project_id
 
-        where = ("WHERE " + " AND ".join(filters)) if filters else ""
-        result = self._session.run(f"MATCH (n) {where} RETURN n", **params)
+        if project_uid is not None:
+            # Scope to project via BELONGS_TO
+            params["project_uid"] = project_uid
+            where = ("AND " + " AND ".join(filters)) if filters else ""
+            cypher = (
+                f"MATCH (n)-[:BELONGS_TO]->(p:Project {{uid: $project_uid}}) "
+                f"{where} RETURN n"
+            )
+        else:
+            where = ("WHERE " + " AND ".join(filters)) if filters else ""
+            cypher = f"MATCH (n) WHERE NOT n:Project {('AND ' + ' AND '.join(filters)) if filters else ''} RETURN n"
+
+        result = self._session.run(cypher, **params)
         return [_parse_node(r["n"]) for r in result]
 
     # ------------------------------------------------------------------
@@ -308,18 +348,19 @@ class Neo4jService:
     # Graph operations
     # ------------------------------------------------------------------
 
-    def get_full_graph(self, project_id: Optional[str] = None) -> GraphResponse:
+    def get_full_graph(self, project_uid: Optional[str] = None) -> GraphResponse:
         """Return every node and relationship, optionally scoped to a project."""
-        if project_id:
+        if project_uid:
             result = self._session.run(
-                "MATCH (n) WHERE n.project_id = $pid "
-                "OPTIONAL MATCH (n)-[r]->(m) WHERE m.project_id = $pid "
+                "MATCH (n)-[:BELONGS_TO]->(p:Project {uid: $project_uid}) "
+                "OPTIONAL MATCH (n)-[r]->(m)-[:BELONGS_TO]->(p) "
                 "RETURN n, r, m",
-                pid=project_id,
+                project_uid=project_uid,
             )
         else:
             result = self._session.run(
-                "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) "
+                "MATCH (n) WHERE NOT n:Project "
+                "OPTIONAL MATCH (n)-[r]->(m) WHERE NOT m:Project "
                 "RETURN n, r, m"
             )
 
@@ -358,69 +399,112 @@ class Neo4jService:
     # Project operations
     # ------------------------------------------------------------------
 
-    def set_project_id(self, node_uid: str, project_id: str) -> None:
-        """Stamp project_id onto a node (used to mark a node as a project root)."""
-        self._session.run(
-            "MATCH (n {uid: $uid}) SET n.project_id = $project_id",
-            uid=node_uid,
-            project_id=project_id,
-        )
-
-    def list_projects(self) -> list[ProjectResponse]:
+    def create_project(self, data: ProjectCreate) -> ProjectResponse:
         """
-        Return all project roots — nodes where project_id == uid — with counts.
+        Create a dedicated :Project node.
 
-        A project root is typically a :Company node created by EDGAR import or
-        by the POST /api/projects endpoint.
+        A :Project is not a graph asset node — it's a workspace container.
+        Regular nodes gain membership via (n)-[:BELONGS_TO]->(p:Project).
         """
+        uid = new_uid()
+        now = datetime.now(timezone.utc).isoformat()
         result = self._session.run(
-            "MATCH (root) WHERE root.project_id = root.uid "
-            "OPTIONAL MATCH (child) WHERE child.project_id = root.uid AND child.uid <> root.uid "
-            "RETURN root, count(child) AS node_count "
-            "ORDER BY root.created_at DESC"
+            "CREATE (p:Project {"
+            "uid: $uid, name: $name, cik: $cik, ticker: $ticker, "
+            "industry: $industry, sic_code: $sic_code, "
+            "created_at: $now, updated_at: $now"
+            "}) RETURN p",
+            uid=uid,
+            name=data.name,
+            cik=data.cik or "",
+            ticker=data.ticker or "",
+            industry=data.industry or "",
+            sic_code=data.sic_code or "",
+            now=now,
         )
-        projects: list[ProjectResponse] = []
-        for record in result:
-            props = dict(record["root"])
-            created_at = props.get("created_at")
-            if hasattr(created_at, "to_native"):
-                created_at = created_at.to_native()
-            metadata = props.get("metadata") or "{}"
-            if isinstance(metadata, str):
-                try:
-                    import json as _json
-                    meta = _json.loads(metadata)
-                except Exception:
-                    meta = {}
-            else:
-                meta = metadata or {}
-            projects.append(ProjectResponse(
-                uid=props["uid"],
-                name=props.get("label", ""),
-                company_name=props.get("label", ""),
-                cik=meta.get("cik", ""),
-                created_at=created_at,
-                node_count=record["node_count"],
-            ))
-        return projects
+        record = result.single()
+        if record is None:
+            raise Neo4jError("Project creation returned no record.")
+        return _parse_project(record["p"])
 
     def get_project(self, uid: str) -> Optional[ProjectResponse]:
-        """Return a single project by its uid."""
-        for p in self.list_projects():
-            if p.uid == uid:
-                return p
-        return None
+        """Return a project with its current node/edge counts."""
+        result = self._session.run(
+            "MATCH (p:Project {uid: $uid}) "
+            "OPTIONAL MATCH (n)-[:BELONGS_TO]->(p) "
+            "WITH p, collect(n) AS members "
+            "OPTIONAL MATCH (a)-[r]->(b) "
+            "WHERE a IN members AND b IN members "
+            "RETURN p, size(members) AS node_count, count(DISTINCT r) AS edge_count",
+            uid=uid,
+        )
+        record = result.single()
+        if record is None or record["p"] is None:
+            return None
+        return _parse_project(record["p"], record["node_count"], record["edge_count"])
+
+    def list_projects(self) -> list[ProjectResponse]:
+        """Return all projects with node and edge counts, newest first."""
+        result = self._session.run(
+            "MATCH (p:Project) "
+            "OPTIONAL MATCH (n)-[:BELONGS_TO]->(p) "
+            "WITH p, collect(n) AS members "
+            "OPTIONAL MATCH (a)-[r]->(b) "
+            "WHERE a IN members AND b IN members "
+            "RETURN p, size(members) AS node_count, count(DISTINCT r) AS edge_count "
+            "ORDER BY p.created_at DESC"
+        )
+        return [
+            _parse_project(r["p"], r["node_count"], r["edge_count"])
+            for r in result
+        ]
+
+    def upsert_project_by_cik(self, data: ProjectCreate) -> ProjectResponse:
+        """
+        Return an existing :Project matching the CIK, or create a new one.
+        Used by the EDGAR import pipeline to avoid duplicate project nodes.
+        """
+        if data.cik:
+            result = self._session.run(
+                "MATCH (p:Project {cik: $cik}) RETURN p LIMIT 1",
+                cik=data.cik,
+            )
+            record = result.single()
+            if record:
+                existing = _parse_project(record["p"])
+                proj = self.get_project(existing.uid)
+                return proj or existing
+
+        return self.create_project(data)
 
     def delete_project(self, uid: str) -> bool:
-        """Delete all nodes belonging to a project (DETACH DELETE)."""
+        """
+        DETACH DELETE every node that BELONGS_TO the project, then delete
+        the :Project node itself.  Returns True if the project existed.
+        """
+        # First delete member nodes (DETACH removes their relationships too)
+        self._session.run(
+            "MATCH (n)-[:BELONGS_TO]->(p:Project {uid: $uid}) DETACH DELETE n",
+            uid=uid,
+        )
+        # Then delete the project node
         result = self._session.run(
-            "MATCH (n) WHERE n.project_id = $uid "
-            "DETACH DELETE n "
-            "RETURN count(n) AS deleted",
+            "MATCH (p:Project {uid: $uid}) "
+            "DELETE p "
+            "RETURN count(p) AS deleted",
             uid=uid,
         )
         record = result.single()
         return record is not None and record["deleted"] > 0
+
+    def link_node_to_project(self, node_uid: str, project_uid: str) -> None:
+        """Create a BELONGS_TO edge from an existing node to a :Project."""
+        self._session.run(
+            "MATCH (n {uid: $node_uid}), (p:Project {uid: $proj_uid}) "
+            "MERGE (n)-[:BELONGS_TO]->(p)",
+            node_uid=node_uid,
+            proj_uid=project_uid,
+        )
 
     def get_neighbors(self, uid: str, depth: int = 1) -> GraphResponse:
         """Return the subgraph reachable within `depth` hops from uid."""
