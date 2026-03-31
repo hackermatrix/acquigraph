@@ -1,0 +1,191 @@
+import { useState } from 'react'
+import { NODE_CONFIG, RISK_CONFIG } from '../utils/constants'
+import { fetchAttackPaths } from '../utils/api'
+
+/**
+ * @param {{
+ *   node: object | null,
+ *   onClose: () => void,
+ *   onDelete: (uid: string) => void,
+ * }} props
+ */
+export default function NodePanel({ node, onClose, onDelete }) {
+  const [attackPaths, setAttackPaths] = useState(null)
+  const [loadingPaths, setLoadingPaths] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+
+  if (!node) return null
+
+  const nodeCfg = NODE_CONFIG[node.type] ?? { color: '#6b7280', icon: '?', label: node.type }
+  const riskCfg = RISK_CONFIG[node.risk] ?? { color: '#6b7280', label: node.risk }
+
+  const handleAttackPaths = async () => {
+    setLoadingPaths(true)
+    try {
+      const data = await fetchAttackPaths(node.uid)
+      setAttackPaths(data)
+    } finally {
+      setLoadingPaths(false)
+    }
+  }
+
+  const handleDelete = () => {
+    if (!confirmDelete) { setConfirmDelete(true); return }
+    onDelete(node.uid)
+  }
+
+  const connections = node.neighbors ?? []
+
+  return (
+    <div className="absolute top-0 right-0 h-full w-72 flex flex-col bg-[#13151f] border-l border-[#1e2130] overflow-y-auto z-10">
+
+      {/* Header */}
+      <div className="flex items-start justify-between p-4 border-b border-[#1e2130]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-2xl flex-shrink-0">{nodeCfg.icon}</span>
+          <div className="min-w-0">
+            <div className="font-semibold text-white text-sm leading-tight truncate">{node.label}</div>
+            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+              <span className="text-xs px-1.5 py-0.5 rounded font-medium"
+                style={{ backgroundColor: nodeCfg.color + '22', color: nodeCfg.color }}>
+                {nodeCfg.label}
+              </span>
+              <span className="text-xs px-1.5 py-0.5 rounded font-medium"
+                style={{ backgroundColor: riskCfg.color + '22', color: riskCfg.color }}>
+                {riskCfg.label}
+              </span>
+            </div>
+          </div>
+        </div>
+        <button onClick={onClose}
+          className="text-gray-500 hover:text-gray-300 text-lg leading-none flex-shrink-0 ml-2">
+          ✕
+        </button>
+      </div>
+
+      {/* Risk score */}
+      <div className="px-4 pt-3 pb-2">
+        <div className="flex items-center justify-between text-xs text-gray-500 mb-1">
+          <span>Risk Score</span>
+          <span className="font-mono font-bold text-sm" style={{ color: riskCfg.color }}>
+            {node.risk_score != null ? node.risk_score.toFixed(2) : '—'} / 10
+          </span>
+        </div>
+        <div className="h-1.5 rounded-full bg-[#1a1d2e] overflow-hidden">
+          <div className="h-full rounded-full transition-all"
+            style={{
+              width: `${((node.risk_score ?? 0) / 10) * 100}%`,
+              backgroundColor: riskCfg.color,
+            }} />
+        </div>
+      </div>
+
+      {/* Details */}
+      {node.details && (
+        <div className="px-4 py-2 border-t border-[#1e2130]">
+          <div className="text-xs text-gray-500 mb-1 uppercase tracking-wide">Details</div>
+          <p className="text-xs text-gray-300 leading-relaxed">{node.details}</p>
+        </div>
+      )}
+
+      {/* Metadata */}
+      {node.metadata && Object.keys(node.metadata).length > 0 && (
+        <div className="px-4 py-2 border-t border-[#1e2130]">
+          <div className="text-xs text-gray-500 mb-1 uppercase tracking-wide">Metadata</div>
+          <div className="space-y-0.5">
+            {Object.entries(node.metadata).map(([k, v]) => (
+              <div key={k} className="flex justify-between gap-2 text-xs">
+                <span className="text-gray-500 truncate">{k}</span>
+                <span className="text-gray-300 font-mono text-right truncate max-w-[55%]">
+                  {JSON.stringify(v)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Connections */}
+      <div className="px-4 py-2 border-t border-[#1e2130]">
+        <div className="text-xs text-gray-500 mb-1.5 uppercase tracking-wide">
+          Connections ({connections.length})
+        </div>
+        {connections.length === 0
+          ? <p className="text-xs text-gray-600">No connections</p>
+          : (
+            <div className="space-y-1 max-h-36 overflow-y-auto">
+              {connections.map(n => {
+                const cfg = NODE_CONFIG[n.type] ?? { color: '#6b7280', icon: '?', label: n.type }
+                return (
+                  <div key={n.uid} className="flex items-center gap-1.5 text-xs">
+                    <span>{cfg.icon}</span>
+                    <span className="text-gray-300 truncate">{n.label}</span>
+                    <span className="ml-auto text-gray-600 flex-shrink-0">{cfg.label}</span>
+                  </div>
+                )
+              })}
+            </div>
+          )
+        }
+      </div>
+
+      {/* Attack paths — Company / Subsidiary only */}
+      {(node.type === 'company' || node.type === 'subsidiary') && (
+        <div className="px-4 py-2 border-t border-[#1e2130]">
+          <button
+            onClick={handleAttackPaths}
+            disabled={loadingPaths}
+            className="w-full text-xs py-1.5 px-3 rounded bg-[#1a1d2e] hover:bg-[#21253a]
+                       border border-[#2d3048] hover:border-indigo-500
+                       text-indigo-400 hover:text-indigo-300 transition-colors disabled:opacity-50"
+          >
+            {loadingPaths ? 'Loading…' : '⛓ Show Attack Paths'}
+          </button>
+
+          {attackPaths && (
+            <div className="mt-2 space-y-2">
+              {attackPaths.path_count === 0
+                ? <p className="text-xs text-gray-600">No high/critical paths found.</p>
+                : attackPaths.paths.map((path, i) => (
+                    <div key={i} className="text-xs bg-[#1a1d2e] rounded p-2 border border-[#2d3048]">
+                      <div className="text-gray-500 mb-1">Path {i + 1}</div>
+                      <div className="flex flex-col gap-0.5">
+                        {path.map((n, j) => {
+                          const rc = RISK_CONFIG[n.risk] ?? { color: '#6b7280' }
+                          return (
+                            <div key={j} className="flex items-center gap-1">
+                              {j > 0 && <span className="text-gray-600">↓</span>}
+                              <span className="truncate" style={{ color: rc.color }}>
+                                {n.label}
+                              </span>
+                              <span className="ml-auto font-mono text-gray-600 flex-shrink-0">
+                                {n.risk_score?.toFixed(1)}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ))
+              }
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Delete */}
+      <div className="mt-auto px-4 py-3 border-t border-[#1e2130]">
+        <button
+          onClick={handleDelete}
+          onBlur={() => setConfirmDelete(false)}
+          className={`w-full text-xs py-1.5 px-3 rounded border transition-colors
+            ${confirmDelete
+              ? 'bg-red-600 border-red-500 text-white'
+              : 'bg-[#1a1d2e] border-[#2d3048] text-red-400 hover:border-red-500 hover:bg-red-950'}`}
+        >
+          {confirmDelete ? '⚠ Confirm Delete' : '🗑 Delete Node'}
+        </button>
+      </div>
+    </div>
+  )
+}
