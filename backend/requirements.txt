@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+pydantic>=2.0
+neo4j
+python-dotenv
+pytest
+httpx
+pytest-asyncio
