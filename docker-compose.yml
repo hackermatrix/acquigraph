@@ -8,15 +8,28 @@ services:
       NEO4J_AUTH: neo4j/acquigraph123
     volumes:
       - neo4j_data:/data
+    healthcheck:
+      test: ["CMD", "cypher-shell", "-u", "neo4j", "-p", "acquigraph123", "RETURN 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - acquigraph
 
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     depends_on:
-      - neo4j
+      neo4j:
+        condition: service_healthy
     env_file:
       - .env
+    environment:
+      NEO4J_URI: bolt://neo4j:7687
+    networks:
+      - acquigraph
 
   frontend:
     build: ./frontend
@@ -24,6 +37,12 @@ services:
       - "5173:5173"
     depends_on:
       - backend
+    networks:
+      - acquigraph
+
+networks:
+  acquigraph:
+    driver: bridge
 
 volumes:
   neo4j_data:
