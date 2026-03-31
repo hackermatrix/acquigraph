@@ -25,11 +25,12 @@ def get_service() -> Generator[Neo4jService, None, None]:
 
 @router.get("/summary", response_model=RiskSummary)
 def risk_summary(
-    project_id: Optional[str] = Query(None),
+    project_uid: Optional[str] = Query(None),
+    project_id:  Optional[str] = Query(None),  # backward-compat alias
     engine: RiskEngine = Depends(get_engine),
 ):
     """Return aggregate risk counts and the top-5 highest-risk nodes."""
-    return engine.get_risk_summary(project_uid=project_id)
+    return engine.get_risk_summary(project_uid=project_uid or project_id)
 
 
 @router.get("/node/{uid}", response_model=RiskScore)
@@ -43,7 +44,8 @@ def node_risk(uid: str, engine: RiskEngine = Depends(get_engine)):
 
 @router.post("/propagate", response_model=RiskSummary)
 def propagate_risk(
-    project_id: Optional[str] = Query(None),
+    project_uid: Optional[str] = Query(None),
+    project_id:  Optional[str] = Query(None),  # backward-compat alias
     engine: RiskEngine = Depends(get_engine),
 ):
     """
@@ -52,8 +54,9 @@ def propagate_risk(
     Walks from leaf nodes upward through OWNS/ACQUIRED chains,
     blending child scores into parent scores. Returns the updated summary.
     """
-    engine.propagate_risk(project_uid=project_id)
-    return engine.get_risk_summary(project_uid=project_id)
+    scope = project_uid or project_id
+    engine.propagate_risk(project_uid=scope)
+    return engine.get_risk_summary(project_uid=scope)
 
 
 @router.get("/attack-paths/{uid}")

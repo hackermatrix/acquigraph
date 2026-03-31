@@ -331,11 +331,22 @@ class Neo4jService:
         record = result.single()
         return record is not None and record["deleted"] > 0
 
-    def list_edges(self) -> list[EdgeResponse]:
-        """Return all relationships in the graph."""
-        result = self._session.run(
-            "MATCH (a)-[r]->(b) RETURN r, a.uid AS src, b.uid AS tgt"
-        )
+    def list_edges(self, project_uid: Optional[str] = None) -> list[EdgeResponse]:
+        """Return all relationships in the graph, optionally scoped to a project."""
+        if project_uid:
+            result = self._session.run(
+                "MATCH (a)-[:BELONGS_TO]->(p:Project {uid: $project_uid}) "
+                "MATCH (b)-[:BELONGS_TO]->(p) "
+                "MATCH (a)-[r]->(b) "
+                "RETURN r, a.uid AS src, b.uid AS tgt",
+                project_uid=project_uid,
+            )
+        else:
+            result = self._session.run(
+                "MATCH (a)-[r]->(b) "
+                "WHERE NOT a:Project AND NOT b:Project "
+                "RETURN r, a.uid AS src, b.uid AS tgt"
+            )
         edges: list[EdgeResponse] = []
         for record in result:
             try:

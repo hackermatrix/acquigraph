@@ -24,12 +24,13 @@ def create_node(data: NodeCreate, svc: Neo4jService = Depends(get_service)):
 
 @router.get("", response_model=list[NodeResponse])
 def list_nodes(
-    type:  Optional[NodeType]  = Query(None),
-    risk:  Optional[RiskLevel] = Query(None),
-    svc:   Neo4jService        = Depends(get_service),
+    type:        Optional[NodeType]  = Query(None),
+    risk:        Optional[RiskLevel] = Query(None),
+    project_uid: Optional[str]       = Query(None),
+    svc:         Neo4jService        = Depends(get_service),
 ):
-    """List all nodes, optionally filtered by type and/or risk level."""
-    return svc.list_nodes(node_type=type, risk=risk)
+    """List all nodes, optionally filtered by type, risk level, and/or project."""
+    return svc.list_nodes(node_type=type, risk=risk, project_uid=project_uid)
 
 
 @router.get("/{uid}")

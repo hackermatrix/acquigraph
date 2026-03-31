@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Generator
+from typing import Generator, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from database import db
 from models.graph import EdgeCreate, EdgeResponse
@@ -26,9 +26,12 @@ def create_edge(data: EdgeCreate, svc: Neo4jService = Depends(get_service)):
 
 
 @router.get("", response_model=list[EdgeResponse])
-def list_edges(svc: Neo4jService = Depends(get_service)):
-    """Return all relationships in the graph."""
-    return svc.list_edges()
+def list_edges(
+    project_uid: Optional[str] = Query(None),
+    svc: Neo4jService = Depends(get_service),
+):
+    """Return all relationships in the graph, optionally scoped to a project."""
+    return svc.list_edges(project_uid=project_uid)
 
 
 @router.delete("/{uid}")
