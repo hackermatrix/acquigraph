@@ -4,6 +4,7 @@ import {
   createNode as apiCreateNode, deleteNode as apiDeleteNode,
   createEdge as apiCreateEdge, deleteEdge as apiDeleteEdge,
   exportGraph as apiExportGraph, importGraph as apiImportGraph,
+  importFromEdgar as apiImportFromEdgar,
 } from '../utils/api'
 
 /**
@@ -23,6 +24,7 @@ import {
  *   addEdge: Function, deleteEdge: Function,
  *   propagateRisk: Function,
  *   exportGraph: Function, importGraph: Function,
+ *   importEdgarCompany: Function,
  * }}
  */
 export function useGraph() {
@@ -133,6 +135,12 @@ export function useGraph() {
     await refreshGraph()
   }, [refreshGraph])
 
+  const importEdgarCompany = useCallback(async (cik) => {
+    const result = await apiImportFromEdgar(cik)
+    await refreshGraph()
+    return result
+  }, [refreshGraph])
+
   // ------------------------------------------------------------------
   // Filter helpers
   // ------------------------------------------------------------------
@@ -158,5 +166,6 @@ export function useGraph() {
     addEdge, deleteEdge,
     propagateRisk,
     exportGraph, importGraph,
+    importEdgarCompany,
   }
 }

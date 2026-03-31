@@ -8,6 +8,7 @@ import FilterBar      from './components/FilterBar'
 import EdgeLegend     from './components/EdgeLegend'
 import AddNodeModal   from './components/AddNodeModal'
 import AddEdgeModal   from './components/AddEdgeModal'
+import EdgarSearch    from './components/EdgarSearch'
 
 export default function App() {
   const {
@@ -24,6 +25,7 @@ export default function App() {
     addEdge,
     propagateRisk,
     exportGraph,
+    importEdgarCompany,
   } = useGraph()
 
   const [showAddNode, setShowAddNode] = useState(false)
@@ -94,6 +96,14 @@ export default function App() {
             <SectionLabel>Edge Types</SectionLabel>
             <EdgeLegend />
           </section>
+
+          {/* EDGAR import */}
+          <section>
+            <SectionLabel>Import from SEC EDGAR</SectionLabel>
+            <EdgarSearch onImportSuccess={refreshGraph} />
+          </section>
+
+          <div className="border-t border-[#1e2130]" />
 
           {/* Actions */}
           <section className="flex flex-col gap-2">

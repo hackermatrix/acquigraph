@@ -83,4 +83,24 @@ export const fetchNodeRisk = (uid) =>
 export const fetchAttackPaths = (uid) =>
   api.get(`/risk/attack-paths/${uid}`).then(r => r.data)
 
+// ---------------------------------------------------------------------------
+// EDGAR
+// ---------------------------------------------------------------------------
+
+/** @param {string} q @returns {Promise<object[]>} */
+export const edgarSearch    = (q)   => api.get('/edgar/search', { params: { q } }).then(r => r.data)
+export const searchEdgar    = edgarSearch
+
+/** @param {string} cik @returns {Promise<object>} */
+export const edgarGetCompany  = (cik) => api.get(`/edgar/company/${cik}`).then(r => r.data)
+export const getEdgarCompany  = edgarGetCompany
+
+/** @param {string} cik @returns {Promise<object>} */
+export const edgarImport      = (cik) => api.post(`/edgar/import/${cik}`).then(r => r.data)
+export const importFromEdgar  = edgarImport
+
+/** @param {string} cik @returns {Promise<object[]>} */
+export const edgarGetAcquisitions  = (cik) => api.get(`/edgar/acquisitions/${cik}`).then(r => r.data)
+export const getEdgarAcquisitions  = edgarGetAcquisitions
+
 export default api
