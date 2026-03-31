@@ -15,6 +15,8 @@ from models.graph import (
     NodeCreate,
     NodeResponse,
     NodeType,
+    ProjectCreate,
+    ProjectResponse,
     RiskLevel,
     new_uid,
 )
@@ -72,6 +74,7 @@ def _parse_node(record_node) -> NodeResponse:
         details=props.get("details"),
         metadata=metadata,
         created_at=created_at,
+        project_id=props.get("project_id"),
     )
 
 
@@ -117,7 +120,7 @@ class Neo4jService:
             f"CREATE (n:{label} {{"
             "uid: $uid, label: $label, type: $type, risk: $risk, "
             "risk_score: $risk_score, details: $details, metadata: $metadata, "
-            "created_at: $created_at, x: null, y: null"
+            "created_at: $created_at, project_id: $project_id, x: null, y: null"
             "}) RETURN n"
         )
         result = self._session.run(
@@ -130,6 +133,7 @@ class Neo4jService:
             details=data.details,
             metadata=metadata,
             created_at=created_at,
+            project_id=data.project_id,
         )
         record = result.single()
         if record is None:
@@ -227,8 +231,9 @@ class Neo4jService:
         self,
         node_type: Optional[NodeType] = None,
         risk: Optional[RiskLevel] = None,
+        project_id: Optional[str] = None,
     ) -> list[NodeResponse]:
-        """Return all nodes, optionally filtered by type and/or risk level."""
+        """Return all nodes, optionally filtered by type, risk level, and/or project."""
         filters: list[str] = []
         params: dict = {}
 
@@ -238,6 +243,9 @@ class Neo4jService:
         if risk is not None:
             filters.append("n.risk = $risk")
             params["risk"] = risk.value
+        if project_id is not None:
+            filters.append("n.project_id = $project_id")
+            params["project_id"] = project_id
 
         where = ("WHERE " + " AND ".join(filters)) if filters else ""
         result = self._session.run(f"MATCH (n) {where} RETURN n", **params)
@@ -300,12 +308,20 @@ class Neo4jService:
     # Graph operations
     # ------------------------------------------------------------------
 
-    def get_full_graph(self) -> GraphResponse:
-        """Return every node and every relationship in the database."""
-        result = self._session.run(
-            "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) "
-            "RETURN n, r, m"
-        )
+    def get_full_graph(self, project_id: Optional[str] = None) -> GraphResponse:
+        """Return every node and relationship, optionally scoped to a project."""
+        if project_id:
+            result = self._session.run(
+                "MATCH (n) WHERE n.project_id = $pid "
+                "OPTIONAL MATCH (n)-[r]->(m) WHERE m.project_id = $pid "
+                "RETURN n, r, m",
+                pid=project_id,
+            )
+        else:
+            result = self._session.run(
+                "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) "
+                "RETURN n, r, m"
+            )
 
         nodes_map: dict[str, NodeResponse] = {}
         edges_map: dict[str, EdgeResponse] = {}
@@ -337,6 +353,74 @@ class Neo4jService:
     def clear_graph(self) -> None:
         """Delete every node and relationship — use with caution."""
         self._session.run("MATCH (n) DETACH DELETE n")
+
+    # ------------------------------------------------------------------
+    # Project operations
+    # ------------------------------------------------------------------
+
+    def set_project_id(self, node_uid: str, project_id: str) -> None:
+        """Stamp project_id onto a node (used to mark a node as a project root)."""
+        self._session.run(
+            "MATCH (n {uid: $uid}) SET n.project_id = $project_id",
+            uid=node_uid,
+            project_id=project_id,
+        )
+
+    def list_projects(self) -> list[ProjectResponse]:
+        """
+        Return all project roots — nodes where project_id == uid — with counts.
+
+        A project root is typically a :Company node created by EDGAR import or
+        by the POST /api/projects endpoint.
+        """
+        result = self._session.run(
+            "MATCH (root) WHERE root.project_id = root.uid "
+            "OPTIONAL MATCH (child) WHERE child.project_id = root.uid AND child.uid <> root.uid "
+            "RETURN root, count(child) AS node_count "
+            "ORDER BY root.created_at DESC"
+        )
+        projects: list[ProjectResponse] = []
+        for record in result:
+            props = dict(record["root"])
+            created_at = props.get("created_at")
+            if hasattr(created_at, "to_native"):
+                created_at = created_at.to_native()
+            metadata = props.get("metadata") or "{}"
+            if isinstance(metadata, str):
+                try:
+                    import json as _json
+                    meta = _json.loads(metadata)
+                except Exception:
+                    meta = {}
+            else:
+                meta = metadata or {}
+            projects.append(ProjectResponse(
+                uid=props["uid"],
+                name=props.get("label", ""),
+                company_name=props.get("label", ""),
+                cik=meta.get("cik", ""),
+                created_at=created_at,
+                node_count=record["node_count"],
+            ))
+        return projects
+
+    def get_project(self, uid: str) -> Optional[ProjectResponse]:
+        """Return a single project by its uid."""
+        for p in self.list_projects():
+            if p.uid == uid:
+                return p
+        return None
+
+    def delete_project(self, uid: str) -> bool:
+        """Delete all nodes belonging to a project (DETACH DELETE)."""
+        result = self._session.run(
+            "MATCH (n) WHERE n.project_id = $uid "
+            "DETACH DELETE n "
+            "RETURN count(n) AS deleted",
+            uid=uid,
+        )
+        record = result.single()
+        return record is not None and record["deleted"] > 0
 
     def get_neighbors(self, uid: str, depth: int = 1) -> GraphResponse:
         """Return the subgraph reachable within `depth` hops from uid."""

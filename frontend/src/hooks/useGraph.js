@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   fetchGraph, fetchRiskSummary, propagateRisk as apiPropagateRisk,
   createNode as apiCreateNode, deleteNode as apiDeleteNode,
   createEdge as apiCreateEdge, deleteEdge as apiDeleteEdge,
   exportGraph as apiExportGraph, importGraph as apiImportGraph,
   importFromEdgar as apiImportFromEdgar,
+  fetchProjects as apiFetchProjects,
+  deleteProject as apiDeleteProject,
 } from '../utils/api'
 
 /**
@@ -25,6 +27,8 @@ import {
  *   propagateRisk: Function,
  *   exportGraph: Function, importGraph: Function,
  *   importEdgarCompany: Function,
+ *   projects: object[], activeProject: object|null,
+ *   switchProject: Function, removeProject: Function,
  * }}
  */
 export function useGraph() {
@@ -36,21 +40,35 @@ export function useGraph() {
 
   const [selectedNode, setSelectedNode] = useState(null)
 
+  // Projects
+  const [projects, setProjects]           = useState([])
+  const [activeProject, setActiveProject] = useState(null)   // ProjectResponse | null
+
   // Filters
-  const [search, setSearch]         = useState('')
+  const [search, setSearch]           = useState('')
   const [activeTypes, setActiveTypes] = useState([])
   const [activeRisk, setActiveRisk]   = useState(null)
 
   // ------------------------------------------------------------------
   // Fetch
   // ------------------------------------------------------------------
+  // Keep a ref so refreshGraph always reads the latest activeProject
+  const activeProjectRef = useRef(null)
+  useEffect(() => { activeProjectRef.current = activeProject }, [activeProject])
+
   const refreshGraph = useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const [graph, summary] = await Promise.all([fetchGraph(), fetchRiskSummary()])
+      const pid = activeProjectRef.current?.uid ?? null
+      const [graph, summary, projs] = await Promise.all([
+        fetchGraph(pid),
+        fetchRiskSummary(),
+        apiFetchProjects(),
+      ])
       setNodes(graph.nodes)
       setEdges(graph.edges)
       setRiskSummary(summary)
+      setProjects(projs)
     } catch (e) {
       setError('Cannot reach the backend. Is it running on :8000?')
     } finally {
@@ -59,6 +77,25 @@ export function useGraph() {
   }, [])
 
   useEffect(() => { refreshGraph() }, [refreshGraph])
+
+  // Re-fetch the graph whenever the active project changes
+  const switchProject = useCallback(async (project) => {
+    setActiveProject(project)
+    activeProjectRef.current = project
+    setLoading(true); setError(null)
+    try {
+      const pid = project?.uid ?? null
+      const [graph, summary] = await Promise.all([fetchGraph(pid), fetchRiskSummary()])
+      setNodes(graph.nodes)
+      setEdges(graph.edges)
+      setRiskSummary(summary)
+      setSelectedNode(null)
+    } catch {
+      setError('Cannot reach the backend.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   // ------------------------------------------------------------------
   // Filtering (pure derived state — no extra fetch)
@@ -137,9 +174,23 @@ export function useGraph() {
 
   const importEdgarCompany = useCallback(async (cik) => {
     const result = await apiImportFromEdgar(cik)
-    await refreshGraph()
+    // Refresh projects list then auto-switch to the new project
+    const projs = await apiFetchProjects()
+    setProjects(projs)
+    const newProject = projs.find(p => p.uid === result.company_uid) ?? null
+    await switchProject(newProject)
     return result
-  }, [refreshGraph])
+  }, [switchProject])
+
+  const removeProject = useCallback(async (uid) => {
+    await apiDeleteProject(uid)
+    const projs = await apiFetchProjects()
+    setProjects(projs)
+    // If deleted project was active, switch back to "all"
+    if (activeProjectRef.current?.uid === uid) {
+      await switchProject(null)
+    }
+  }, [switchProject])
 
   // ------------------------------------------------------------------
   // Filter helpers
@@ -167,5 +218,6 @@ export function useGraph() {
     propagateRisk,
     exportGraph, importGraph,
     importEdgarCompany,
+    projects, activeProject, switchProject, removeProject,
   }
 }

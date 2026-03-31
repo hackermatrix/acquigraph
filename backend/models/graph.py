@@ -38,6 +38,7 @@ class NodeCreate(BaseModel):
     risk: RiskLevel
     details: Optional[str] = None
     metadata: Optional[dict] = None
+    project_id: Optional[str] = None
 
 
 class NodeResponse(BaseModel):
@@ -51,11 +52,27 @@ class NodeResponse(BaseModel):
     details: Optional[str] = None
     metadata: Optional[dict] = None
     created_at: Optional[datetime] = None
+    project_id: Optional[str] = None
 
     @field_validator("risk_score", mode="before")
     @classmethod
     def clamp_risk_score(cls, v: float) -> float:
         return round(max(0.0, min(10.0, float(v))), 2)
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255)
+    company_name: str = ""
+    cik: str = ""
+
+
+class ProjectResponse(BaseModel):
+    uid: str
+    name: str
+    company_name: str = ""
+    cik: str = ""
+    created_at: Optional[datetime] = None
+    node_count: int = 0
 
 
 class EdgeCreate(BaseModel):

@@ -9,6 +9,7 @@ import EdgeLegend     from './components/EdgeLegend'
 import AddNodeModal   from './components/AddNodeModal'
 import AddEdgeModal   from './components/AddEdgeModal'
 import EdgarSearch    from './components/EdgarSearch'
+import ProjectPanel   from './components/ProjectPanel'
 
 export default function App() {
   const {
@@ -26,6 +27,7 @@ export default function App() {
     propagateRisk,
     exportGraph,
     importEdgarCompany,
+    projects, activeProject, switchProject, removeProject,
   } = useGraph()
 
   const [showAddNode, setShowAddNode] = useState(false)
@@ -68,6 +70,17 @@ export default function App() {
         </div>
 
         <div className="flex flex-col gap-4 p-4 flex-1">
+
+          {/* Projects */}
+          <section>
+            <SectionLabel>Projects</SectionLabel>
+            <ProjectPanel
+              projects={projects}
+              activeProject={activeProject}
+              onSwitch={switchProject}
+              onDelete={removeProject}
+            />
+          </section>
 
           {/* Risk dashboard */}
           <section>

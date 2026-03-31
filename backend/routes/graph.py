@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import json
-from typing import Generator
+from typing import Generator, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from database import Neo4jManager, db
@@ -20,9 +20,12 @@ def get_service() -> Generator[Neo4jService, None, None]:
 
 
 @router.get("", response_model=GraphResponse)
-def get_full_graph(svc: Neo4jService = Depends(get_service)):
-    """Return every node and relationship in the database."""
-    return svc.get_full_graph()
+def get_full_graph(
+    project_id: Optional[str] = Query(None),
+    svc: Neo4jService = Depends(get_service),
+):
+    """Return every node and relationship, optionally filtered to a project."""
+    return svc.get_full_graph(project_id=project_id)
 
 
 @router.post("/import", response_model=GraphResponse)

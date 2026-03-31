@@ -196,8 +196,12 @@ async def import_company(cik: str):
         if not company_data:
             raise HTTPException(status_code=404, detail=f"CIK '{cik}' not found on EDGAR.")
 
-        # ---- Step 2: create Company node in Neo4j ----
+        # ---- Step 2: create Company node in Neo4j; stamp as project root ----
         company_node = _upsert_company(company_data)
+        # Self-stamp project_id so this company becomes a project root
+        with db.get_session() as _s:
+            from services.neo4j_service import Neo4jService as _Svc
+            _Svc(_s).set_project_id(company_node.uid, company_node.uid)
 
         # ---- Step 3: find most recent 10-K ----
         try:
@@ -257,7 +261,10 @@ async def import_company(cik: str):
         created: list[EdgarImportedSubsidiary] = []
         for sub in parsed_subs:
             try:
-                sub_node, edge = _create_subsidiary(company_node.uid, sub, company_data)
+                sub_node, edge = _create_subsidiary(
+                    company_node.uid, sub, company_data,
+                    project_id=company_node.uid,
+                )
                 created.append(EdgarImportedSubsidiary(
                     name=sub_node.label,
                     jurisdiction=sub.get("jurisdiction", ""),
@@ -370,7 +377,12 @@ def _upsert_company(company_data: dict):
         ))
 
 
-def _create_subsidiary(company_uid: str, sub: dict, company_data: dict):
+def _create_subsidiary(
+    company_uid: str,
+    sub: dict,
+    company_data: dict,
+    project_id: Optional[str] = None,
+):
     """Create a :Subsidiary node and [:ACQUIRED] edge from the parent Company."""
     with db.get_session() as session:
         svc = Neo4jService(session)
@@ -378,7 +390,7 @@ def _create_subsidiary(company_uid: str, sub: dict, company_data: dict):
         sub_node = svc.create_node(NodeCreate(
             label=sub["name"],
             type=NodeType.subsidiary,
-            risk=RiskLevel.low if sub.get("is_active", True) else RiskLevel.low,
+            risk=RiskLevel.low,
             details=f"Subsidiary of {company_data['name']}. "
                     f"Jurisdiction: {sub.get('jurisdiction', 'Unknown')}. "
                     + ("" if sub.get("is_active", True) else "Marked inactive in Exhibit 21."),
@@ -388,6 +400,7 @@ def _create_subsidiary(company_uid: str, sub: dict, company_data: dict):
                 "parent_cik":   company_data["cik"],
                 "source":       "edgar_exhibit_21",
             },
+            project_id=project_id,
         ))
 
         edge = svc.create_edge(EdgeCreate(

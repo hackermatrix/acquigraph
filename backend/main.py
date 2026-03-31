@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config import BACKEND_PORT
 from database import db
-from routes import edges, edgar, graph, nodes, risk
+from routes import edges, edgar, graph, nodes, projects, risk
 
 
 @asynccontextmanager
@@ -43,6 +43,7 @@ app.include_router(nodes.router)
 app.include_router(edges.router)
 app.include_router(risk.router)
 app.include_router(edgar.router)
+app.include_router(projects.router)
 
 
 @app.get("/api/health", tags=["health"])

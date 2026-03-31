@@ -9,9 +9,9 @@ const api = axios.create({
 // Graph
 // ---------------------------------------------------------------------------
 
-/** @returns {Promise<{nodes: object[], edges: object[]}>} */
-export const fetchGraph = () =>
-  api.get('/graph').then(r => r.data)
+/** @param {string|null} projectId @returns {Promise<{nodes: object[], edges: object[]}>} */
+export const fetchGraph = (projectId) =>
+  api.get('/graph', { params: projectId ? { project_id: projectId } : {} }).then(r => r.data)
 
 /**
  * Clear the database and import the supplied graph payload.
@@ -102,5 +102,21 @@ export const importFromEdgar  = edgarImport
 /** @param {string} cik @returns {Promise<object[]>} */
 export const edgarGetAcquisitions  = (cik) => api.get(`/edgar/acquisitions/${cik}`).then(r => r.data)
 export const getEdgarAcquisitions  = edgarGetAcquisitions
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+/** @returns {Promise<object[]>} */
+export const fetchProjects = () =>
+  api.get('/projects').then(r => r.data)
+
+/** @param {{name: string, company_name?: string, cik?: string}} data */
+export const createProject = (data) =>
+  api.post('/projects', data).then(r => r.data)
+
+/** @param {string} uid */
+export const deleteProject = (uid) =>
+  api.delete(`/projects/${uid}`).then(r => r.data)
 
 export default api
