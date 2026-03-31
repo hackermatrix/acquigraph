@@ -84,6 +84,33 @@ EXHIBIT_21_DUPLICATE = """
 
 EXHIBIT_21_EMPTY = "<html><body><p>No subsidiaries.</p></body></html>"
 
+EXHIBIT_21_MALFORMED = "<html><body><table><tr><td></td></tr></table><<<not valid html>>>"
+
+EXHIBIT_21_FIVE_SUBS = """
+<html><body>
+<table>
+  <tr>
+    <th>Name of Subsidiary</th>
+    <th>State or Other Jurisdiction of Incorporation or Organization</th>
+  </tr>
+  <tr><td>Alpha Holdco LLC</td><td>Delaware</td></tr>
+  <tr><td>Beta Networks Corp.</td><td>California</td></tr>
+  <tr><td>Gamma Cloud Inc.</td><td>Nevada</td></tr>
+  <tr><td>Delta Payments Ltd.</td><td>United Kingdom</td></tr>
+  <tr><td>Epsilon Risk GmbH</td><td>Germany</td></tr>
+</table>
+</body></html>
+"""
+
+EXHIBIT_21_HEADER_ONLY = """
+<html><body>
+<table>
+  <tr><th>Name</th><th>Jurisdiction</th></tr>
+  <tr><th>Subsidiary</th><th>State</th></tr>
+</table>
+</body></html>
+"""
+
 EIGHT_K_ACQUISITION = """
 <html><body>
 <p>Item 2.01 Completion of Acquisition or Disposition of Assets.</p>
@@ -187,6 +214,27 @@ class TestParseExhibit21:
         results = parse_exhibit_21(EXHIBIT_21_DUPLICATE)
         names = [r["name"] for r in results]
         assert names.count("Acme LLC") == 1
+
+    def test_five_subsidiary_table(self):
+        results = parse_exhibit_21(EXHIBIT_21_FIVE_SUBS)
+        assert len(results) == 5
+        names = [r["name"] for r in results]
+        assert "Alpha Holdco LLC"     in names
+        assert "Epsilon Risk GmbH"    in names
+
+    def test_five_sub_jurisdictions_correct(self):
+        results = parse_exhibit_21(EXHIBIT_21_FIVE_SUBS)
+        by_name = {r["name"]: r for r in results}
+        assert by_name["Alpha Holdco LLC"]["jurisdiction"]  == "Delaware"
+        assert by_name["Epsilon Risk GmbH"]["jurisdiction"] == "Germany"
+
+    def test_header_only_table_returns_empty(self):
+        results = parse_exhibit_21(EXHIBIT_21_HEADER_ONLY)
+        assert results == []
+
+    def test_malformed_html_does_not_raise(self):
+        result = parse_exhibit_21(EXHIBIT_21_MALFORMED)
+        assert isinstance(result, list)
 
     def test_empty_document_returns_empty_list(self):
         results = parse_exhibit_21(EXHIBIT_21_EMPTY)
