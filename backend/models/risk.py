@@ -12,10 +12,10 @@ class RiskScore(BaseModel):
     risk_score: float = Field(..., ge=0.0, le=10.0)
     factors: dict = Field(default_factory=dict)
 
-    @field_validator("risk_score")
+    @field_validator("risk_score", mode="before")
     @classmethod
     def clamp_risk_score(cls, v: float) -> float:
-        return round(max(0.0, min(10.0, v)), 2)
+        return round(max(0.0, min(10.0, float(v))), 2)
 
 
 class RiskSummary(BaseModel):

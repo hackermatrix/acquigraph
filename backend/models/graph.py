@@ -52,10 +52,10 @@ class NodeResponse(BaseModel):
     metadata: Optional[dict] = None
     created_at: Optional[datetime] = None
 
-    @field_validator("risk_score")
+    @field_validator("risk_score", mode="before")
     @classmethod
     def clamp_risk_score(cls, v: float) -> float:
-        return round(max(0.0, min(10.0, v)), 2)
+        return round(max(0.0, min(10.0, float(v))), 2)
 
 
 class EdgeCreate(BaseModel):
