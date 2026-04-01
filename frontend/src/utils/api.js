@@ -14,6 +14,15 @@ export const fetchGraph = (projectId) =>
   api.get('/graph', { params: projectId ? { project_id: projectId } : {} }).then(r => r.data)
 
 /**
+ * Fetch the graph for a specific project via the project-scoped endpoint.
+ * Preferred over fetchGraph(projectId) for workspace views.
+ * @param {string} projectUid
+ * @returns {Promise<{nodes: object[], edges: object[]}>}
+ */
+export const fetchProjectGraph = (projectUid) =>
+  api.get(`/projects/${projectUid}/graph`).then(r => r.data)
+
+/**
  * Clear the database and import the supplied graph payload.
  * @param {{nodes: object[], edges: object[]}} payload
  */
@@ -67,13 +76,29 @@ export const deleteEdge = (uid) =>
 // Risk
 // ---------------------------------------------------------------------------
 
-/** @returns {Promise<{total_nodes, critical_count, high_count, medium_count, low_count, top_risks}>} */
-export const fetchRiskSummary = () =>
-  api.get('/risk/summary').then(r => r.data)
+/** @returns {Promise<RiskSummary>} */
+export const fetchRiskSummary = (projectUid) =>
+  api.get('/risk/summary', {
+    params: projectUid ? { project_uid: projectUid } : {},
+  }).then(r => r.data)
 
-/** Trigger full risk recalculation. @returns {Promise<RiskSummary>} */
-export const propagateRisk = () =>
-  api.post('/risk/propagate').then(r => r.data)
+/**
+ * Fetch risk summary scoped to a specific project via the project endpoint.
+ * @param {string} projectUid
+ * @returns {Promise<RiskSummary>}
+ */
+export const fetchProjectRiskSummary = (projectUid) =>
+  api.get(`/projects/${projectUid}/risk/summary`).then(r => r.data)
+
+/**
+ * Trigger full risk recalculation, optionally scoped to one project.
+ * @param {string|null} [projectUid]
+ * @returns {Promise<RiskSummary>}
+ */
+export const propagateRisk = (projectUid) =>
+  api.post('/risk/propagate', null, {
+    params: projectUid ? { project_uid: projectUid } : {},
+  }).then(r => r.data)
 
 /** @param {string} uid */
 export const fetchNodeRisk = (uid) =>
@@ -119,6 +144,9 @@ export const getEdgarAcquisitions  = edgarGetAcquisitions
 /** @returns {Promise<object[]>} */
 export const fetchProjects = () =>
   api.get('/projects').then(r => r.data)
+
+/** Alias matching the spec naming. */
+export const listProjects = fetchProjects
 
 /** @param {{name: string, company_name?: string, cik?: string}} data */
 export const createProject = (data) =>
