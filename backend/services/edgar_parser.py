@@ -239,7 +239,88 @@ def parse_8k_acquisition(html_content: str) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------------------
-# 3. clean_subsidiary_name
+# 3. clean_company_name
+# ---------------------------------------------------------------------------
+
+# Encoding-garbled characters produced by Latin-1 → UTF-8 mojibake
+_ENCODING_FIXES: list[tuple[str, str]] = [
+    ("â€™", "'"),   # right single quote
+    ("â€œ", '"'),   # left double quote
+    ("â€\x9d", '"'),# right double quote
+    ("â€\x93", "\u2013"),   # en dash
+    ("â€\x94", "\u2014"),   # em dash
+    ("Ã©", "\u00e9"),   # é
+    ("Ã¨", "\u00e8"),   # è
+    ("Ã ", "\u00e0"),   # à
+    ("Ã¢", "\u00e2"),   # â
+    ("Ã®", "\u00ee"),   # î
+    ("Ã´", "\u00f4"),   # ô
+    ("Ã»", "\u00fb"),   # û
+    ("Ã§", "\u00e7"),   # ç
+    ("Ã¼", "\u00fc"),   # ü
+    ("Ã¶", "\u00f6"),   # ö
+    ("Ã¤", "\u00e4"),   # ä
+    ("Ã±", "\u00f1"),   # ñ
+    ("\u00a0", " "),  # non-breaking space
+    ("\u2019", "'"),  # right single quotation mark
+    ("\u2018", "'"),  # left single quotation mark
+    ("\u201c", '"'),  # left double quotation mark
+    ("\u201d", '"'),  # right double quotation mark
+    ("\u2013", "-"),  # en dash
+    ("\u2014", "-"),  # em dash
+]
+
+
+def clean_company_name(raw: str) -> str:
+    """
+    Normalize a raw company/subsidiary name string.
+
+    Steps applied in order:
+      1. Fix common encoding mojibake (Ã©, â€™, \\xa0, Unicode quotes, dashes).
+      2. Normalize all whitespace runs (tabs, newlines, non-breaking spaces) to a
+         single ASCII space.
+      3. Strip leading/trailing whitespace.
+      4. Remove trailing punctuation characters: . , ; : — but preserve
+         abbreviation dots inside the string (e.g., "Corp." is kept).
+
+    Examples:
+        "  Acme Holdings, LLC\\n"     → "Acme Holdings, LLC"
+        "GlobalTech Ã©diteur S.A."   → "GlobalTech éditeur S.A."
+        "Foo Barâ€™s Inc.,"          → "Foo Bar's Inc."
+        "Widget Co.\\t"              → "Widget Co."
+
+    Args:
+        raw: Raw text from an Exhibit 21 table cell or plain-text line.
+
+    Returns:
+        Cleaned, normalized company name string.
+    """
+    s = raw
+
+    # Step 1 — fix encoding mojibake (multi-char sequences first)
+    for bad, good in _ENCODING_FIXES:
+        s = s.replace(bad, good)
+
+    # Step 2 — normalize whitespace
+    s = re.sub(r"[\t\r\n\f\v]+", " ", s)
+    s = re.sub(r" {2,}", " ", s)
+
+    # Step 3 — strip edges
+    s = s.strip()
+
+    # Step 4 — remove trailing punctuation that isn't part of an abbreviation.
+    # An abbreviation ends with a letter before the dot: "Inc." vs "Inc.,"
+    # Strip commas, semicolons, colons unconditionally; strip a trailing period
+    # only when it is preceded by another punctuation char or whitespace.
+    s = re.sub(r"[,;:]+$", "", s)
+    s = re.sub(r"(?<=[,;:\s])\.+$", "", s)
+    s = s.strip()
+
+    return s
+
+
+# ---------------------------------------------------------------------------
+# 4. clean_subsidiary_name
 # ---------------------------------------------------------------------------
 
 def clean_subsidiary_name(raw: str) -> dict:
@@ -303,6 +384,10 @@ def _build_entry(name_raw: str, juris_raw: str) -> Optional[dict]:
     # Strip commas but NOT periods — periods are significant in "Corp.", "S.A.", etc.
     name_raw  = _FOOTNOTE_RE.sub("", name_raw).strip().strip(",")
     juris_raw = _FOOTNOTE_RE.sub("", juris_raw).strip().strip(",")
+
+    # Normalize encoding and whitespace
+    name_raw  = clean_company_name(name_raw)
+    juris_raw = clean_company_name(juris_raw)
 
     if not name_raw or len(name_raw) < 2:
         return None
