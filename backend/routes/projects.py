@@ -14,7 +14,7 @@ from typing import Generator
 from fastapi import APIRouter, Depends, HTTPException
 
 from database import db
-from models.graph import GraphResponse
+from models.graph import ClusteredGraphResponse, GraphResponse
 from models.project import ProjectCreate, ProjectListItem, ProjectResponse
 from models.risk import RiskSummary
 from services.neo4j_service import Neo4jService
@@ -92,6 +92,35 @@ def get_project_graph(uid: str, svc: Neo4jService = Depends(get_service)):
     if project is None:
         raise HTTPException(status_code=404, detail=f"Project '{uid}' not found.")
     return svc.get_full_graph(project_uid=uid)
+
+
+@router.get("/{uid}/graph/clustered", response_model=ClusteredGraphResponse)
+def get_clustered_project_graph(
+    uid: str,
+    cluster_threshold: int = 30,
+    svc: Neo4jService = Depends(get_service),
+):
+    """
+    Return the project graph with :Subsidiary nodes grouped into jurisdiction
+    clusters when the total node count meets or exceeds *cluster_threshold*
+    (default 30).
+
+    When clustering is applied (``is_clustered=True``):
+    - ``clusters`` — one entry per jurisdiction group (≥ 3 subsidiaries) plus
+      an "Other" bucket for smaller groups.  Each cluster carries a
+      ``risk_summary`` breakdown and the list of ``child_uids`` it contains.
+    - ``unclustered_nodes`` — all non-Subsidiary nodes, plus any :Subsidiary
+      with risk = critical or high that should always be individually visible.
+    - ``edges`` — inter-unclustered edges kept as-is; edges whose target has
+      been clustered are rewritten to point at the cluster id instead.
+
+    When below the threshold (``is_clustered=False``) the response is
+    equivalent to GET /api/projects/{uid}/graph and ``clusters`` is empty.
+    """
+    project = svc.get_project(uid)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"Project '{uid}' not found.")
+    return svc.get_clustered_graph(project_uid=uid, cluster_threshold=cluster_threshold)
 
 
 @router.get("/{uid}/risk/summary", response_model=RiskSummary)

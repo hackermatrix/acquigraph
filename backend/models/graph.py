@@ -80,6 +80,22 @@ class GraphResponse(BaseModel):
     edges: list[EdgeResponse]
 
 
+class ClusterInfo(BaseModel):
+    id: str
+    label: str
+    jurisdiction: str
+    count: int
+    risk_summary: dict[str, int]
+    child_uids: list[str]
+
+
+class ClusteredGraphResponse(BaseModel):
+    clusters: list[ClusterInfo]
+    unclustered_nodes: list[NodeResponse]
+    edges: list[EdgeResponse]
+    is_clustered: bool
+
+
 def new_uid() -> str:
     """Generate a new UUID4 string. Use wherever a uid is needed."""
     return str(uuid4())

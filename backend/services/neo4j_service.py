@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -8,6 +9,8 @@ from neo4j import Session
 from neo4j.exceptions import ConstraintError, Neo4jError
 
 from models.graph import (
+    ClusterInfo,
+    ClusteredGraphResponse,
     EdgeCreate,
     EdgeResponse,
     EdgeType,
@@ -581,6 +584,144 @@ class Neo4jService:
             "MERGE (n)-[:BELONGS_TO]->(p)",
             node_uid=node_uid,
             proj_uid=project_uid,
+        )
+
+    def get_clustered_graph(
+        self, project_uid: str, cluster_threshold: int = 30
+    ) -> ClusteredGraphResponse:
+        """
+        Return a clustered graph view for large projects.
+
+        When the total node count is below *cluster_threshold* the result is
+        identical to the full graph (is_clustered=False).  Above the threshold
+        :Subsidiary nodes are grouped by jurisdiction:
+
+        - Jurisdictions with ≥ 3 subsidiaries → dedicated ClusterInfo node.
+        - Jurisdictions with < 3 subsidiaries → merged into the "Other" cluster.
+        - :Subsidiary nodes with risk = critical or high are always kept
+          unclustered so they remain individually visible.
+        - All non-Subsidiary nodes are always unclustered.
+
+        Edges are rewritten so that any edge whose target has been clustered
+        becomes an edge from the same source to the cluster id.  Duplicate
+        cluster edges (multiple children → same cluster) are deduplicated.
+        """
+        from collections import defaultdict
+
+        nodes = self.list_nodes(project_uid=project_uid)
+        edges = self.list_edges(project_uid=project_uid)
+
+        if len(nodes) < cluster_threshold:
+            return ClusteredGraphResponse(
+                clusters=[],
+                unclustered_nodes=nodes,
+                edges=edges,
+                is_clustered=False,
+            )
+
+        # Split: always-visible vs. eligible for clustering
+        clusterable: list[NodeResponse] = []
+        unclustered_nodes: list[NodeResponse] = []
+
+        for node in nodes:
+            if (
+                node.type == NodeType.subsidiary
+                and node.risk not in (RiskLevel.critical, RiskLevel.high)
+            ):
+                clusterable.append(node)
+            else:
+                unclustered_nodes.append(node)
+
+        # Group clusterable subsidiaries by jurisdiction
+        by_jurisdiction: dict[str, list[NodeResponse]] = defaultdict(list)
+        for node in clusterable:
+            jurisdiction = (
+                (node.metadata or {}).get("jurisdiction") or "Unknown"
+            ).strip() or "Unknown"
+            by_jurisdiction[jurisdiction].append(node)
+
+        clusters: list[ClusterInfo] = []
+        # uid → cluster id for edge rewriting
+        clustered_uid_to_cluster: dict[str, str] = {}
+        other_nodes: list[NodeResponse] = []
+
+        for jurisdiction, jur_nodes in by_jurisdiction.items():
+            if len(jur_nodes) >= 3:
+                cluster_id = (
+                    "cluster_"
+                    + re.sub(r"[^A-Za-z0-9]+", "_", jurisdiction).strip("_")
+                )
+                risk_summary: dict[str, int] = {
+                    "critical": 0, "high": 0, "medium": 0, "low": 0
+                }
+                child_uids: list[str] = []
+                for n in jur_nodes:
+                    risk_summary[n.risk.value] += 1
+                    child_uids.append(n.uid)
+                    clustered_uid_to_cluster[n.uid] = cluster_id
+                clusters.append(
+                    ClusterInfo(
+                        id=cluster_id,
+                        label=f"{jurisdiction} Subsidiaries",
+                        jurisdiction=jurisdiction,
+                        count=len(jur_nodes),
+                        risk_summary=risk_summary,
+                        child_uids=child_uids,
+                    )
+                )
+            else:
+                other_nodes.extend(jur_nodes)
+
+        if other_nodes:
+            risk_summary = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+            child_uids = []
+            for n in other_nodes:
+                risk_summary[n.risk.value] += 1
+                child_uids.append(n.uid)
+                clustered_uid_to_cluster[n.uid] = "cluster_Other"
+            clusters.append(
+                ClusterInfo(
+                    id="cluster_Other",
+                    label="Other Subsidiaries",
+                    jurisdiction="Other",
+                    count=len(other_nodes),
+                    risk_summary=risk_summary,
+                    child_uids=child_uids,
+                )
+            )
+
+        # Rewrite edges
+        output_edges: list[EdgeResponse] = []
+        seen_cluster_edges: set[tuple[str, str, str]] = set()
+
+        for edge in edges:
+            src_cluster = clustered_uid_to_cluster.get(edge.source_uid)
+            tgt_cluster = clustered_uid_to_cluster.get(edge.target_uid)
+
+            if src_cluster is None and tgt_cluster is None:
+                # Both unclustered — keep as-is
+                output_edges.append(edge)
+            elif src_cluster is None and tgt_cluster is not None:
+                # Parent → clustered child — redirect to cluster
+                dedup_key = (edge.source_uid, tgt_cluster, edge.type.value)
+                if dedup_key not in seen_cluster_edges:
+                    seen_cluster_edges.add(dedup_key)
+                    output_edges.append(
+                        EdgeResponse(
+                            uid=new_uid(),
+                            source_uid=edge.source_uid,
+                            target_uid=tgt_cluster,
+                            type=edge.type,
+                            properties={"clustered": True},
+                        )
+                    )
+            # clustered → anything: omit (intra-cluster or reverse cluster edges)
+
+        return ClusteredGraphResponse(
+            clusters=clusters,
+            unclustered_nodes=unclustered_nodes,
+            edges=output_edges,
+            is_clustered=True,
         )
 
     def get_neighbors(self, uid: str, depth: int = 1) -> GraphResponse:
