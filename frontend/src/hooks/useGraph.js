@@ -6,6 +6,7 @@ import {
   exportGraph as apiExportGraph, importGraph as apiImportGraph,
   importFromEdgar as apiImportFromEdgar,
   fetchProjects as apiFetchProjects,
+  createProject as apiCreateProject,
   deleteProject as apiDeleteProject,
 } from '../utils/api'
 
@@ -182,6 +183,12 @@ export function useGraph() {
     return result
   }, [switchProject])
 
+  const addProject = useCallback(async (data) => {
+    const project = await apiCreateProject(data)
+    setProjects(prev => [project, ...prev])
+    return project
+  }, [])
+
   const removeProject = useCallback(async (uid) => {
     await apiDeleteProject(uid)
     const projs = await apiFetchProjects()
@@ -218,6 +225,6 @@ export function useGraph() {
     propagateRisk,
     exportGraph, importGraph,
     importEdgarCompany,
-    projects, activeProject, switchProject, removeProject,
+    projects, activeProject, switchProject, addProject, removeProject,
   }
 }

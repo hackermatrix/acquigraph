@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
 import { useGraph } from './hooks/useGraph'
 import Graph          from './components/Graph'
 import NodePanel      from './components/NodePanel'
@@ -10,6 +10,7 @@ import AddNodeModal   from './components/AddNodeModal'
 import AddEdgeModal   from './components/AddEdgeModal'
 import EdgarSearch    from './components/EdgarSearch'
 import ProjectPanel   from './components/ProjectPanel'
+import ProjectsPage   from './pages/ProjectsPage'
 
 export default function App() {
   const {
@@ -27,12 +28,36 @@ export default function App() {
     propagateRisk,
     exportGraph,
     importEdgarCompany,
-    projects, activeProject, switchProject, removeProject,
+    projects, activeProject, switchProject, addProject, removeProject,
   } = useGraph()
 
+  // 'projects' = landing page, 'workspace' = graph editor
+  const [view, setView]           = useState('projects')
   const [showAddNode, setShowAddNode] = useState(false)
   const [showAddEdge, setShowAddEdge] = useState(false)
   const [propagating, setPropagating] = useState(false)
+
+  const openProject = useCallback(async (project) => {
+    await switchProject(project)
+    setView('workspace')
+  }, [switchProject])
+
+  const handleCreateProject = useCallback(async (data) => {
+    const project = await addProject(data)
+    return project
+  }, [addProject])
+
+  if (view === 'projects') {
+    return (
+      <ProjectsPage
+        projects={projects}
+        loading={loading}
+        onOpen={openProject}
+        onDelete={removeProject}
+        onCreateProject={handleCreateProject}
+      />
+    )
+  }
 
   const handlePropagateRisk = async () => {
     setPropagating(true)
@@ -58,14 +83,21 @@ export default function App() {
       {/* ---- Sidebar ---- */}
       <aside className="w-[280px] flex-shrink-0 flex flex-col bg-[#13151f] border-r border-[#1e2130] overflow-y-auto">
 
-        {/* Logo */}
+        {/* Logo + back nav */}
         <div className="px-4 py-4 border-b border-[#1e2130]">
           <div className="flex items-center gap-2">
             <span className="text-xl">🕸</span>
-            <div>
+            <div className="flex-1 min-w-0">
               <div className="font-bold text-white text-sm tracking-wide">AcquiGraph</div>
               <div className="text-[10px] text-gray-500">M&A Attack Surface Visualizer</div>
             </div>
+            <button
+              onClick={() => setView('projects')}
+              title="Back to projects"
+              className="text-[10px] text-gray-600 hover:text-indigo-400 transition-colors flex-shrink-0"
+            >
+              ← Projects
+            </button>
           </div>
         </div>
 
