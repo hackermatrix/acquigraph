@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   fetchClusteredProjectGraph,
   fetchProjectGraph,
@@ -53,6 +53,12 @@ export function useGraph(projectUid) {
   // Cluster interaction
   const [expandedClusters, setExpandedClusters] = useState(new Set())
   const [isClusteredView,  setIsClusteredView]  = useState(false)
+  // Whether to request the clustered endpoint (user-controlled toggle)
+  const [autoClustered, _setAutoClustered] = useState(true)
+  const autoClusteredRef = useRef(true)
+  // True once the server has confirmed the graph is large enough to cluster;
+  // stays true even when autoClustered is turned off so the controls remain visible.
+  const [canCluster, setCanCluster] = useState(false)
 
   // Filters
   const [search,      setSearch]      = useState('')
@@ -66,10 +72,55 @@ export function useGraph(projectUid) {
   const refreshGraph = useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const [clustered, summary] = await Promise.all([
-        fetchClusteredProjectGraph(projectUid),
-        fetchProjectRiskSummary(projectUid),
-      ])
+      let clustered
+      if (autoClusteredRef.current) {
+        clustered = await fetchClusteredProjectGraph(projectUid)
+        // Track whether this project is large enough to ever be clustered
+        if (clustered.is_clustered) setCanCluster(true)
+      } else {
+        // Auto-cluster off: fetch full graph normalised to ClusteredGraphResponse shape
+        const full = await fetchProjectGraph(projectUid)
+        clustered = {
+          clusters: [],
+          unclustered_nodes: full.nodes,
+          edges: full.edges,
+          is_clustered: false,
+        }
+      }
+      const summary = await fetchProjectRiskSummary(projectUid)
+      setClusterData(clustered)
+      setIsClusteredView(clustered.is_clustered)
+      setExpandedClusters(new Set())
+      setFullGraph(null)
+      setRiskSummary(summary)
+    } catch {
+      setError('Cannot reach the backend. Is it running on :8000?')
+    } finally {
+      setLoading(false)
+    }
+  }, [projectUid]) // autoClusteredRef is a ref — intentionally not in deps
+
+  /** Switch between clustered and full-graph view; triggers a re-fetch. */
+  const setAutoClustered = useCallback(async (val) => {
+    autoClusteredRef.current = val
+    _setAutoClustered(val)
+    // refreshGraph reads autoClusteredRef so no dep needed
+    setLoading(true); setError(null)
+    try {
+      let clustered
+      if (val) {
+        clustered = await fetchClusteredProjectGraph(projectUid)
+        if (clustered.is_clustered) setCanCluster(true)
+      } else {
+        const full = await fetchProjectGraph(projectUid)
+        clustered = {
+          clusters: [],
+          unclustered_nodes: full.nodes,
+          edges: full.edges,
+          is_clustered: false,
+        }
+      }
+      const summary = await fetchProjectRiskSummary(projectUid)
       setClusterData(clustered)
       setIsClusteredView(clustered.is_clustered)
       setExpandedClusters(new Set())
@@ -87,6 +138,24 @@ export function useGraph(projectUid) {
   // ------------------------------------------------------------------
   // Cluster toggle
   // ------------------------------------------------------------------
+
+  /** Expand all clusters at once (fetches full graph if needed). */
+  const expandAll = useCallback(async () => {
+    if (!clusterData?.clusters.length) return
+    let graph = fullGraph
+    if (!graph) {
+      try {
+        graph = await fetchProjectGraph(projectUid)
+        setFullGraph(graph)
+      } catch { return }
+    }
+    setExpandedClusters(new Set(clusterData.clusters.map(c => c.id)))
+  }, [clusterData, fullGraph, projectUid])
+
+  /** Collapse all clusters. */
+  const collapseAll = useCallback(() => {
+    setExpandedClusters(new Set())
+  }, [])
 
   const toggleCluster = useCallback(async (clusterId) => {
     if (expandedClusters.has(clusterId)) {
@@ -278,6 +347,15 @@ export function useGraph(projectUid) {
 
   const resetTypes = useCallback(() => setActiveTypes([]), [])
 
+  // Total real node count regardless of clustering state
+  const totalNodeCount = useMemo(() => {
+    if (!clusterData) return 0
+    const childCount = clusterData.clusters.reduce(
+      (s, c) => s + c.child_uids.length, 0,
+    )
+    return clusterData.unclustered_nodes.length + childCount
+  }, [clusterData])
+
   return {
     nodes: visibleNodes,
     edges: visibleEdges,
@@ -297,7 +375,13 @@ export function useGraph(projectUid) {
     isClusteredView,
     expandedClusters,
     toggleCluster,
+    expandAll,
+    collapseAll,
     clusters: clusterData?.clusters ?? [],
     fullGraphNodes: fullGraph?.nodes ?? null,
+    autoClustered,
+    setAutoClustered,
+    canCluster,
+    totalNodeCount,
   }
 }

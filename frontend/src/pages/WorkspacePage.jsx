@@ -9,6 +9,7 @@ import EdgeLegend        from '../components/EdgeLegend'
 import AddNodeModal      from '../components/AddNodeModal'
 import AddEdgeModal      from '../components/AddEdgeModal'
 import EdgarSearch       from '../components/EdgarSearch'
+import ClusterControls   from '../components/ClusterControls'
 
 /**
  * WorkspacePage — the full graph editor for a single project.
@@ -41,8 +42,14 @@ export default function WorkspacePage({ project, onBackToProjects }) {
     isClusteredView,
     expandedClusters,
     toggleCluster,
+    expandAll,
+    collapseAll,
     clusters,
     fullGraphNodes,
+    autoClustered,
+    setAutoClustered,
+    canCluster,
+    totalNodeCount,
   } = useGraph(project.uid)
 
   const [showAddNode,  setShowAddNode]  = useState(false)
@@ -170,6 +177,23 @@ export default function WorkspacePage({ project, onBackToProjects }) {
             <FilterBar activeTypes={activeTypes} onToggle={toggleType} onReset={resetTypes} />
           </section>
 
+          {/* Cluster controls — only when graph is large enough to cluster */}
+          {canCluster && (
+            <section>
+              <SectionLabel>Clusters</SectionLabel>
+              <ClusterControls
+                clusters={clusters}
+                expandedClusters={expandedClusters}
+                isClusteredView={isClusteredView}
+                autoClustered={autoClustered}
+                onToggleCluster={toggleCluster}
+                onExpandAll={expandAll}
+                onCollapseAll={collapseAll}
+                onSetAutoClustered={setAutoClustered}
+              />
+            </section>
+          )}
+
           {/* Edge legend */}
           <section>
             <SectionLabel>Edge Types</SectionLabel>
@@ -212,10 +236,12 @@ export default function WorkspacePage({ project, onBackToProjects }) {
         </div>
 
         {/* Footer stats */}
-        <div className="px-4 py-3 border-t border-[#1e2130] text-[10px] text-gray-600 flex justify-between">
-          <span>{nodes.length} nodes</span>
-          <span>{edges.length} edges</span>
-          <span>{filteredNodes.length} visible</span>
+        <div className="px-4 py-3 border-t border-[#1e2130] text-[10px] text-gray-600">
+          <StatusLine
+            filteredNodes={filteredNodes}
+            totalNodeCount={totalNodeCount}
+            isClusteredView={isClusteredView}
+          />
         </div>
       </aside>
 
@@ -289,6 +315,35 @@ export default function WorkspacePage({ project, onBackToProjects }) {
 // ---------------------------------------------------------------------------
 // Local helpers (same as old App.jsx helpers)
 // ---------------------------------------------------------------------------
+
+function StatusLine({ filteredNodes, totalNodeCount, isClusteredView }) {
+  // Real visible count: non-virtual nodes only (cluster nodes are placeholders)
+  const realVisible = filteredNodes.filter(n => !n._isCluster).length
+
+  if (isClusteredView) {
+    return (
+      <span className="text-gray-600">
+        Showing{' '}
+        <span className="text-gray-400">{realVisible}</span>
+        {' '}of{' '}
+        <span className="text-gray-400">{totalNodeCount}</span>
+        {' '}nodes{' '}
+        <span className="text-amber-700">(clustered)</span>
+      </span>
+    )
+  }
+
+  return (
+    <span className="text-gray-600">
+      Showing{' '}
+      <span className="text-gray-400">{realVisible}</span>
+      {totalNodeCount > 0 && realVisible < totalNodeCount
+        ? <> of <span className="text-gray-400">{totalNodeCount}</span></>
+        : null}
+      {' '}nodes
+    </span>
+  )
+}
 
 function SectionLabel({ children }) {
   return (
