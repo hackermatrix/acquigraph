@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { useGraph }      from '../hooks/useGraph'
 import Graph             from '../components/Graph'
 import NodePanel         from '../components/NodePanel'
@@ -37,19 +37,59 @@ export default function WorkspacePage({ project, onBackToProjects }) {
     addEdge,
     propagateRisk,
     exportGraph,
+    // Cluster-specific
+    isClusteredView,
+    expandedClusters,
+    toggleCluster,
+    clusters,
+    fullGraphNodes,
   } = useGraph(project.uid)
 
   const [showAddNode,  setShowAddNode]  = useState(false)
   const [showAddEdge,  setShowAddEdge]  = useState(false)
   const [propagating,  setPropagating]  = useState(false)
+  // UID to auto-select after a cluster is expanded
+  const [pendingSelectUid, setPendingSelectUid] = useState(null)
 
   const handlePropagateRisk = async () => {
     setPropagating(true)
     try { await propagateRisk() } finally { setPropagating(false) }
   }
 
+  // Auto-select a node once it becomes visible (after cluster expansion)
+  useEffect(() => {
+    if (!pendingSelectUid) return
+    const target = filteredNodes.find(n => n.uid === pendingSelectUid)
+    if (target) {
+      handleSelectNode(target)
+      setPendingSelectUid(null)
+    }
+  }, [filteredNodes, pendingSelectUid]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Deselect cluster node once it's been expanded (it's no longer visible)
+  useEffect(() => {
+    if (selectedNode?._isCluster && expandedClusters.has(selectedNode.uid)) {
+      setSelectedNode(null)
+    }
+  }, [expandedClusters, selectedNode, setSelectedNode])
+
   const handleSelectNode = (node) => {
     if (!node) { setSelectedNode(null); return }
+
+    if (node._isCluster) {
+      // Enrich cluster with child node objects if fullGraph is loaded
+      const childNodes = fullGraphNodes
+        ? (node._clusterData.child_uids
+            .map(uid => fullGraphNodes.find(n => n.uid === uid))
+            .filter(Boolean))
+        : []
+      setSelectedNode({
+        ...node,
+        _clusterData: { ...node._clusterData, child_nodes: childNodes },
+      })
+      return
+    }
+
     const neighbors = edges
       .filter(e => e.source_uid === node.uid || e.target_uid === node.uid)
       .map(e => {
@@ -58,6 +98,14 @@ export default function WorkspacePage({ project, onBackToProjects }) {
       })
       .filter(Boolean)
     setSelectedNode({ ...node, neighbors })
+  }
+
+  /** Expand a cluster and then select a specific child node. */
+  const handleExpandAndSelect = async (clusterId, nodeUid) => {
+    if (!expandedClusters.has(clusterId)) {
+      await toggleCluster(clusterId)
+    }
+    setPendingSelectUid(nodeUid)
   }
 
   return (
@@ -200,8 +248,11 @@ export default function WorkspacePage({ project, onBackToProjects }) {
           <Graph
             nodes={filteredNodes}
             edges={filteredEdges}
+            clusters={clusters}
+            expandedClusters={expandedClusters}
             selectedId={selectedNode?.uid ?? null}
             onSelectNode={handleSelectNode}
+            onToggleCluster={toggleCluster}
           />
         )}
 
@@ -209,6 +260,8 @@ export default function WorkspacePage({ project, onBackToProjects }) {
           node={selectedNode}
           onClose={() => setSelectedNode(null)}
           onDelete={async (uid) => { await deleteNode(uid) }}
+          onToggleCluster={toggleCluster}
+          onExpandAndSelect={handleExpandAndSelect}
         />
       </main>
 
@@ -224,7 +277,7 @@ export default function WorkspacePage({ project, onBackToProjects }) {
 
       {showAddEdge && (
         <AddEdgeModal
-          nodes={nodes}
+          nodes={nodes.filter(n => !n._isCluster)}
           onSubmit={addEdge}
           onClose={() => setShowAddEdge(false)}
         />

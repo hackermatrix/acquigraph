@@ -1,20 +1,161 @@
 import { useState } from 'react'
-import { NODE_CONFIG, RISK_CONFIG } from '../utils/constants'
+import { NODE_CONFIG, RISK_CONFIG, RISK_ORDER } from '../utils/constants'
 import { fetchAttackPaths } from '../utils/api'
+
+// ---------------------------------------------------------------------------
+// Cluster panel
+// ---------------------------------------------------------------------------
 
 /**
  * @param {{
- *   node: object | null,
- *   onClose: () => void,
- *   onDelete: (uid: string) => void,
+ *   node:              object,          Virtual cluster node (_isCluster=true)
+ *   onClose:           () => void,
+ *   onToggleCluster:   (id: string) => void,
+ *   onExpandAndSelect: (clusterId: string, nodeUid: string) => void,
  * }} props
  */
-export default function NodePanel({ node, onClose, onDelete }) {
+function ClusterPanel({ node, onClose, onToggleCluster, onExpandAndSelect }) {
+  const cluster  = node._clusterData
+  const riskCfg  = RISK_CONFIG[node.risk] ?? { color: '#6b7280', label: node.risk }
+  const total    = cluster.count
+  const children = cluster.child_nodes ?? []  // populated by WorkspacePage when fullGraph loaded
+
+  // Risk bar: count per level → percentage width
+  const riskLevels = RISK_ORDER.map(r => ({
+    key:   r,
+    cfg:   RISK_CONFIG[r],
+    count: cluster.risk_summary[r] ?? 0,
+    pct:   total > 0 ? ((cluster.risk_summary[r] ?? 0) / total) * 100 : 0,
+  })).filter(r => r.count > 0)
+
+  return (
+    <div className="absolute top-0 right-0 h-full w-72 flex flex-col bg-[#13151f] border-l border-[#1e2130] overflow-y-auto z-10">
+
+      {/* Header */}
+      <div className="flex items-start justify-between p-4 border-b border-[#1e2130]">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-2xl flex-shrink-0">🏗️</span>
+          <div className="min-w-0">
+            <div className="font-semibold text-white text-sm leading-tight truncate">
+              {cluster.label}
+            </div>
+            <div className="flex items-center gap-1.5 mt-1">
+              <span className="text-xs px-1.5 py-0.5 rounded font-medium"
+                style={{ backgroundColor: riskCfg.color + '22', color: riskCfg.color }}>
+                {total} subsidiaries
+              </span>
+              <span className="text-xs text-gray-500 truncate">{cluster.jurisdiction}</span>
+            </div>
+          </div>
+        </div>
+        <button onClick={onClose}
+          className="text-gray-500 hover:text-gray-300 text-lg leading-none flex-shrink-0 ml-2">
+          ✕
+        </button>
+      </div>
+
+      {/* Risk breakdown bar */}
+      <div className="px-4 pt-3 pb-2">
+        <div className="text-xs text-gray-500 mb-1.5 uppercase tracking-wide">Risk Breakdown</div>
+        <div className="h-2 rounded-full overflow-hidden flex">
+          {riskLevels.map(r => (
+            <div
+              key={r.key}
+              style={{ width: `${r.pct}%`, backgroundColor: r.cfg.color }}
+              title={`${r.cfg.label}: ${r.count}`}
+            />
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5 mt-1.5">
+          {riskLevels.map(r => (
+            <span key={r.key} className="text-[10px]" style={{ color: r.cfg.color }}>
+              {r.count} {r.cfg.label}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Expand / collapse button */}
+      <div className="px-4 py-2 border-t border-[#1e2130]">
+        <button
+          onClick={() => onToggleCluster(node.uid)}
+          className="w-full text-xs py-1.5 px-3 rounded
+                     bg-amber-900/30 hover:bg-amber-900/60
+                     border border-amber-700/50 hover:border-amber-500
+                     text-amber-300 transition-colors font-medium"
+        >
+          Expand cluster
+        </button>
+      </div>
+
+      {/* Subsidiary list */}
+      <div className="px-4 py-2 border-t border-[#1e2130] flex-1">
+        <div className="text-xs text-gray-500 mb-1.5 uppercase tracking-wide">
+          Subsidiaries
+        </div>
+
+        {children.length === 0 ? (
+          <p className="text-[11px] text-gray-600 leading-relaxed">
+            Expand the cluster to load subsidiary details.
+          </p>
+        ) : (
+          <div className="space-y-0.5 max-h-72 overflow-y-auto">
+            {children.map(child => {
+              const rc = RISK_CONFIG[child.risk] ?? { color: '#6b7280', label: child.risk }
+              return (
+                <button
+                  key={child.uid}
+                  onClick={() => onExpandAndSelect(node.uid, child.uid)}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded
+                             hover:bg-[#1a1d2e] transition-colors text-left"
+                >
+                  <span className="text-sm flex-shrink-0">🏗️</span>
+                  <span className="text-xs text-gray-300 truncate flex-1">{child.label}</span>
+                  <span className="text-[10px] flex-shrink-0 font-medium"
+                    style={{ color: rc.color }}>
+                    {rc.label}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Regular node panel
+// ---------------------------------------------------------------------------
+
+/**
+ * @param {{
+ *   node:              object | null,
+ *   onClose:           () => void,
+ *   onDelete:          (uid: string) => void,
+ *   onToggleCluster:   (id: string) => void,
+ *   onExpandAndSelect: (clusterId: string, nodeUid: string) => void,
+ * }} props
+ */
+export default function NodePanel({ node, onClose, onDelete, onToggleCluster, onExpandAndSelect }) {
   const [attackPaths, setAttackPaths] = useState(null)
   const [loadingPaths, setLoadingPaths] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   if (!node) return null
+
+  // Delegate to cluster panel for virtual cluster nodes
+  if (node._isCluster) {
+    return (
+      <ClusterPanel
+        node={node}
+        onClose={onClose}
+        onToggleCluster={onToggleCluster ?? (() => {})}
+        onExpandAndSelect={onExpandAndSelect ?? (() => {})}
+      />
+    )
+  }
 
   const nodeCfg = NODE_CONFIG[node.type] ?? { color: '#6b7280', icon: '?', label: node.type }
   const riskCfg = RISK_CONFIG[node.risk] ?? { color: '#6b7280', label: node.risk }

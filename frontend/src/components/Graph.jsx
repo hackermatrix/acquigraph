@@ -2,45 +2,61 @@ import { useEffect, useRef, useCallback } from 'react'
 import * as d3 from 'd3'
 import { NODE_CONFIG, RISK_CONFIG, EDGE_CONFIG, THEME } from '../utils/constants'
 
-const NODE_RADIUS = 22
-const LABEL_MAX   = 20
+const NODE_RADIUS    = 22
+const CLUSTER_RADIUS = 36
+const LABEL_MAX      = 20
 
-/** Truncate a string to maxLen chars with ellipsis */
 const trunc = (s, maxLen = LABEL_MAX) =>
   s.length > maxLen ? s.slice(0, maxLen - 1) + '…' : s
 
-/** Curved path between two nodes, offset so overlapping edges don't stack */
+function nodeRadius(d) {
+  return d._isCluster ? CLUSTER_RADIUS : NODE_RADIUS
+}
+
+/** Curved path between two nodes using per-node radius offsets. */
 function linkArc(d) {
-  const dx = d.target.x - d.source.x
-  const dy = d.target.y - d.source.y
+  const dx   = d.target.x - d.source.x
+  const dy   = d.target.y - d.source.y
   const dist = Math.sqrt(dx * dx + dy * dy) || 1
-  // Shorten path so arrow tip sits at node edge, not centre
-  const offsetSrc = NODE_RADIUS + 2
-  const offsetTgt = NODE_RADIUS + 8
-  const sx = d.source.x + (dx / dist) * offsetSrc
-  const sy = d.source.y + (dy / dist) * offsetSrc
-  const tx = d.target.x - (dx / dist) * offsetTgt
-  const ty = d.target.y - (dy / dist) * offsetTgt
+  const srcR = nodeRadius(d.source) + 2
+  const tgtR = nodeRadius(d.target) + 8
+  const sx = d.source.x + (dx / dist) * srcR
+  const sy = d.source.y + (dy / dist) * srcR
+  const tx = d.target.x - (dx / dist) * tgtR
+  const ty = d.target.y - (dy / dist) * tgtR
   const mx = (sx + tx) / 2 - (dy / dist) * 30
   const my = (sy + ty) / 2 + (dx / dist) * 30
   return `M${sx},${sy} Q${mx},${my} ${tx},${ty}`
 }
 
 /**
- * Graph — D3 force-directed graph visualization.
+ * Graph — D3 force-directed graph with collapsible cluster support.
  *
  * @param {{
- *   nodes: object[],
- *   edges: object[],
- *   selectedId: string|null,
- *   onSelectNode: (node: object|null) => void,
+ *   nodes:            object[],
+ *   edges:            object[],
+ *   clusters:         object[],
+ *   expandedClusters: Set<string>,
+ *   selectedId:       string|null,
+ *   onSelectNode:     (node: object|null) => void,
+ *   onToggleCluster:  (clusterId: string) => void,
  * }} props
  */
-export default function Graph({ nodes = [], edges = [], selectedId, onSelectNode }) {
-  const svgRef     = useRef(null)
-  const simRef     = useRef(null)
-  const zoomRef    = useRef(null)
-  const gRef       = useRef(null)   // root <g> that zoom transforms
+export default function Graph({
+  nodes = [],
+  edges = [],
+  clusters = [],
+  expandedClusters = new Set(),
+  selectedId,
+  onSelectNode,
+  onToggleCluster,
+}) {
+  const svgRef       = useRef(null)
+  const simRef       = useRef(null)
+  const zoomRef      = useRef(null)
+  const gRef         = useRef(null)
+  // Persists node positions across re-renders for smooth transitions
+  const positionsRef = useRef({})
 
   // ------------------------------------------------------------------
   // Build / rebuild the simulation whenever data changes
@@ -52,82 +68,102 @@ export default function Graph({ nodes = [], edges = [], selectedId, onSelectNode
     const width  = svgRef.current.clientWidth  || 900
     const height = svgRef.current.clientHeight || 600
 
-    // Wipe previous render
+    // Snapshot positions before wiping — used to seed the new simulation
+    const prevPos      = { ...positionsRef.current }
+    const isTransition = Object.keys(prevPos).length > 0
+
     svg.selectAll('*').remove()
 
-    // ---- Defs: arrowhead markers + grid pattern ----
+    // ---- Defs: arrowheads, glow filter, grid pattern ----
     const defs = svg.append('defs')
 
-    // One arrowhead per edge type colour
     Object.entries(EDGE_CONFIG).forEach(([type, cfg]) => {
       defs.append('marker')
         .attr('id', `arrow-${type}`)
         .attr('viewBox', '0 -5 10 10')
-        .attr('refX', 10)
-        .attr('refY', 0)
-        .attr('markerWidth', 6)
-        .attr('markerHeight', 6)
+        .attr('refX', 10).attr('refY', 0)
+        .attr('markerWidth', 6).attr('markerHeight', 6)
         .attr('orient', 'auto')
         .append('path')
         .attr('d', 'M0,-5L10,0L0,5')
         .attr('fill', cfg.color)
     })
 
-    // Glow filter for selected node
     const glow = defs.append('filter').attr('id', 'glow')
     glow.append('feGaussianBlur').attr('stdDeviation', '4').attr('result', 'blur')
     const feMerge = glow.append('feMerge')
     feMerge.append('feMergeNode').attr('in', 'blur')
     feMerge.append('feMergeNode').attr('in', 'SourceGraphic')
 
-    // Grid background pattern
     defs.append('pattern')
-      .attr('id', 'grid')
-      .attr('width', 40)
-      .attr('height', 40)
+      .attr('id', 'grid').attr('width', 40).attr('height', 40)
       .attr('patternUnits', 'userSpaceOnUse')
       .append('path')
       .attr('d', 'M 40 0 L 0 0 0 40')
       .attr('fill', 'none')
-      .attr('stroke', THEME.borderSubtle)
-      .attr('stroke-width', 0.5)
+      .attr('stroke', THEME.borderSubtle).attr('stroke-width', 0.5)
 
     // ---- Zoom + pan ----
     const zoom = d3.zoom()
       .scaleExtent([0.15, 4])
-      .on('zoom', (event) => {
-        g.attr('transform', event.transform)
-      })
+      .on('zoom', (event) => { g.attr('transform', event.transform) })
     zoomRef.current = zoom
     svg.call(zoom)
-
-    // Click on blank SVG to deselect
     svg.on('click', (event) => {
       if (event.target === svgRef.current) onSelectNode(null)
     })
 
-    // Grid rect (fills the SVG viewport in user-space, survives zoom)
-    svg.append('rect')
-      .attr('width', '100%')
-      .attr('height', '100%')
+    svg.append('rect').attr('width', '100%').attr('height', '100%')
       .attr('fill', 'url(#grid)')
 
-    // Root transform group
     const g = svg.append('g')
     gRef.current = g
 
     if (nodes.length === 0) {
       svg.append('text')
         .attr('x', width / 2).attr('y', height / 2)
-        .attr('text-anchor', 'middle')
-        .attr('fill', '#4b5563')
-        .attr('font-size', 14)
+        .attr('text-anchor', 'middle').attr('fill', '#4b5563').attr('font-size', 14)
         .text('No graph data — seed the database or import a graph.')
       return
     }
 
-    // ---- Simulation ----
-    const simNodes = nodes.map(n => ({ ...n }))
+    // ---- Build cluster → child lookup for position seeding ----
+    const clusterOfChild = {}
+    for (const cluster of clusters) {
+      for (const uid of cluster.child_uids) {
+        clusterOfChild[uid] = cluster.id
+      }
+    }
+
+    // ---- Simulation nodes with warm-start positions ----
+    const simNodes = nodes.map(n => {
+      const saved = prevPos[n.uid]
+      if (saved) return { ...n, x: saved.x, y: saved.y, vx: 0, vy: 0 }
+
+      // Newly-expanded child: start at parent cluster's last position
+      const parentId = clusterOfChild[n.uid]
+      if (parentId) {
+        const cp = prevPos[parentId]
+        if (cp) {
+          const j = (Math.random() - 0.5) * 30
+          return { ...n, x: cp.x + j, y: cp.y + j, vx: 0, vy: 0 }
+        }
+      }
+
+      // Newly-collapsed cluster: start at centroid of its children
+      if (n._isCluster) {
+        const childPos = n._clusterData.child_uids
+          .map(uid => prevPos[uid]).filter(Boolean)
+        if (childPos.length > 0) {
+          const cx = childPos.reduce((s, p) => s + p.x, 0) / childPos.length
+          const cy = childPos.reduce((s, p) => s + p.y, 0) / childPos.length
+          return { ...n, x: cx, y: cy, vx: 0, vy: 0 }
+        }
+      }
+
+      return { ...n }
+    })
+
     const uidIndex = Object.fromEntries(simNodes.map(n => [n.uid, n]))
     const simLinks = edges
       .map(e => ({
@@ -138,74 +174,73 @@ export default function Graph({ nodes = [], edges = [], selectedId, onSelectNode
       .filter(e => e.source && e.target)
 
     const sim = d3.forceSimulation(simNodes)
-      .force('link',    d3.forceLink(simLinks).id(d => d.uid).distance(120))
-      .force('charge',  d3.forceManyBody().strength(-300))
+      .alpha(isTransition ? 0.3 : 1.0)
+      .force('link',    d3.forceLink(simLinks).id(d => d.uid)
+        .distance(d => (d.source._isCluster || d.target._isCluster) ? 160 : 120))
+      .force('charge',  d3.forceManyBody()
+        .strength(d => d._isCluster ? -600 : -300))
       .force('center',  d3.forceCenter(width / 2, height / 2))
-      .force('collide', d3.forceCollide(40))
+      .force('collide', d3.forceCollide(d => nodeRadius(d) + 18))
     simRef.current = sim
 
     // ---- Edges ----
-    const linkGroup = g.append('g').attr('class', 'links')
-    const linkEl = linkGroup.selectAll('path')
-      .data(simLinks)
-      .join('path')
+    const linkEl = g.append('g').attr('class', 'links')
+      .selectAll('path').data(simLinks).join('path')
       .attr('fill', 'none')
       .attr('stroke',       d => EDGE_CONFIG[d.type]?.color ?? '#6b7280')
-      .attr('stroke-width', 1.5)
-      .attr('stroke-dasharray', d => EDGE_CONFIG[d.type]?.dashed ? '5,4' : null)
-      .attr('marker-end',   d => `url(#arrow-${d.type})`)
+      .attr('stroke-width', d => d.properties?.clustered ? 2 : 1.5)
+      .attr('stroke-dasharray', d => {
+        if (d.properties?.clustered) return '8,4'
+        return EDGE_CONFIG[d.type]?.dashed ? '5,4' : null
+      })
+      .attr('marker-end', d => `url(#arrow-${d.type})`)
       .attr('opacity', 0.7)
 
     // ---- Edge labels ----
     const edgeLabelEl = g.append('g').attr('class', 'edge-labels')
-      .selectAll('text')
-      .data(simLinks)
-      .join('text')
-      .attr('text-anchor', 'middle')
-      .attr('font-size', 9)
+      .selectAll('text').data(simLinks).join('text')
+      .attr('text-anchor', 'middle').attr('font-size', 9)
       .attr('fill', d => EDGE_CONFIG[d.type]?.color ?? '#6b7280')
       .attr('opacity', 0.75)
       .text(d => EDGE_CONFIG[d.type]?.label ?? d.type)
 
-    // ---- Nodes ----
-    const nodeGroup = g.append('g').attr('class', 'nodes')
-    const nodeEl = nodeGroup.selectAll('g')
-      .data(simNodes, d => d.uid)
-      .join('g')
+    // ---- Node groups ----
+    const nodeEl = g.append('g').attr('class', 'nodes')
+      .selectAll('g').data(simNodes, d => d.uid).join('g')
       .attr('class', 'node')
       .style('cursor', 'pointer')
       .on('click', (event, d) => {
         event.stopPropagation()
         onSelectNode(d)
       })
+      .on('dblclick', (event, d) => {
+        event.stopPropagation()
+        if (d._isCluster && onToggleCluster) onToggleCluster(d.uid)
+      })
 
-    // Drag behaviour
     const drag = d3.drag()
       .on('start', (event, d) => {
-        if (!event.active) sim.alphaTarget(0.3).restart()
+        if (!event.active) sim.alphaTarget(0.15).restart()
         d.fx = d.x; d.fy = d.y
       })
-      .on('drag', (event, d) => {
-        d.fx = event.x; d.fy = event.y
-      })
-      .on('end', (event, d) => {
+      .on('drag', (event, d) => { d.fx = event.x; d.fy = event.y })
+      .on('end',  (event, d) => {
         if (!event.active) sim.alphaTarget(0)
         d.fx = null; d.fy = null
       })
     nodeEl.call(drag)
 
-    // Outer glow ring for critical nodes
-    nodeEl.filter(d => d.risk === 'critical')
+    // ---- Regular node rendering (non-cluster) ----
+    const regularEl = nodeEl.filter(d => !d._isCluster)
+
+    regularEl.filter(d => d.risk === 'critical')
       .append('circle')
-      .attr('r', NODE_RADIUS + 6)
-      .attr('fill', 'none')
+      .attr('r', NODE_RADIUS + 6).attr('fill', 'none')
       .attr('stroke', RISK_CONFIG.critical.color)
-      .attr('stroke-width', 1.5)
-      .attr('opacity', 0.4)
+      .attr('stroke-width', 1.5).attr('opacity', 0.4)
       .attr('stroke-dasharray', '4,3')
 
-    // Node body circle
-    nodeEl.append('circle')
+    regularEl.append('circle')
       .attr('r', NODE_RADIUS)
       .attr('fill', d => NODE_CONFIG[d.type]?.color ?? '#6b7280')
       .attr('fill-opacity', 0.2)
@@ -213,117 +248,152 @@ export default function Graph({ nodes = [], edges = [], selectedId, onSelectNode
       .attr('stroke-width', d => d.risk === 'critical' ? 2.5 : 1.5)
       .attr('stroke-dasharray', d => d.risk === 'critical' ? '5,3' : null)
 
-    // Emoji icon
-    nodeEl.append('text')
-      .attr('text-anchor', 'middle')
-      .attr('dominant-baseline', 'central')
-      .attr('font-size', 14)
-      .attr('y', 1)
-      .attr('pointer-events', 'none')
+    regularEl.append('text')
+      .attr('text-anchor', 'middle').attr('dominant-baseline', 'central')
+      .attr('font-size', 14).attr('y', 1).attr('pointer-events', 'none')
       .text(d => NODE_CONFIG[d.type]?.icon ?? '?')
 
-    // Node label below circle
-    nodeEl.append('text')
-      .attr('text-anchor', 'middle')
-      .attr('y', NODE_RADIUS + 13)
-      .attr('font-size', 10)
-      .attr('fill', '#d1d5db')
-      .attr('pointer-events', 'none')
+    regularEl.append('text')
+      .attr('text-anchor', 'middle').attr('y', NODE_RADIUS + 13)
+      .attr('font-size', 10).attr('fill', '#d1d5db').attr('pointer-events', 'none')
       .text(d => trunc(d.label))
 
-    // Risk score badge (small, top-right of circle)
-    nodeEl.append('text')
+    regularEl.append('text')
       .attr('text-anchor', 'middle')
-      .attr('x', NODE_RADIUS - 4)
-      .attr('y', -NODE_RADIUS + 8)
-      .attr('font-size', 8)
-      .attr('font-weight', 'bold')
+      .attr('x', NODE_RADIUS - 4).attr('y', -NODE_RADIUS + 8)
+      .attr('font-size', 8).attr('font-weight', 'bold')
       .attr('fill', d => RISK_CONFIG[d.risk]?.color ?? '#6b7280')
       .attr('pointer-events', 'none')
       .text(d => d.risk_score != null ? d.risk_score.toFixed(1) : '')
 
-    // ---- Selection ring (updated reactively via separate effect) ----
-    // Drawn last so it renders on top
-    const selectionRing = g.append('g').attr('class', 'selection')
+    // ---- Cluster node rendering ----
+    const clusterEl = nodeEl.filter(d => d._isCluster)
+
+    // Outer dashed ring — visual cue for "expandable"
+    clusterEl.append('circle')
+      .attr('r', CLUSTER_RADIUS + 10)
+      .attr('fill', 'none')
+      .attr('stroke', d => RISK_CONFIG[d.risk]?.color ?? NODE_CONFIG.subsidiary.color)
+      .attr('stroke-width', 1.5).attr('stroke-opacity', 0.5)
+      .attr('stroke-dasharray', '6,4')
+
+    // Body fill
+    clusterEl.append('circle')
+      .attr('r', CLUSTER_RADIUS)
+      .attr('fill', NODE_CONFIG.subsidiary.color)
+      .attr('fill-opacity', 0.18)
+      .attr('stroke', d => RISK_CONFIG[d.risk]?.color ?? '#6b7280')
+      .attr('stroke-width', 2)
+
+    // Stack icon
+    clusterEl.append('text')
+      .attr('text-anchor', 'middle').attr('dominant-baseline', 'central')
+      .attr('font-size', 20).attr('y', -2).attr('pointer-events', 'none')
+      .text('🏗️')
+
+    // Count badge — top-right corner
+    const badge = clusterEl.append('g')
+      .attr('transform', `translate(${CLUSTER_RADIUS - 4}, ${-CLUSTER_RADIUS + 4})`)
+
+    badge.append('circle')
+      .attr('r', 12)
+      .attr('fill', THEME.bgBase)
+      .attr('stroke', d => RISK_CONFIG[d.risk]?.color ?? '#6b7280')
+      .attr('stroke-width', 1.5)
+
+    badge.append('text')
+      .attr('text-anchor', 'middle').attr('dominant-baseline', 'central')
+      .attr('font-size', 9).attr('font-weight', 'bold').attr('pointer-events', 'none')
+      .attr('fill', d => RISK_CONFIG[d.risk]?.color ?? '#6b7280')
+      .text(d => d._clusterData?.count ?? '')
+
+    // Label
+    clusterEl.append('text')
+      .attr('text-anchor', 'middle').attr('y', CLUSTER_RADIUS + 14)
+      .attr('font-size', 10).attr('fill', '#d1d5db').attr('pointer-events', 'none')
+      .text(d => trunc(d.label, 24))
+
+    // "dbl-click to expand" hint
+    clusterEl.append('text')
+      .attr('text-anchor', 'middle').attr('y', CLUSTER_RADIUS + 26)
+      .attr('font-size', 8).attr('fill', '#4b5563').attr('pointer-events', 'none')
+      .text('dbl-click to expand')
+
+    // ---- Selection ring group (rendered on top) ----
+    g.append('g').attr('class', 'selection')
 
     // ---- Tick ----
     sim.on('tick', () => {
+      simNodes.forEach(n => {
+        positionsRef.current[n.uid] = { x: n.x, y: n.y }
+      })
+
       linkEl.attr('d', linkArc)
 
       edgeLabelEl
         .attr('x', d => {
-          const mx = (d.source.x + d.target.x) / 2
-          const dy = d.target.y - d.source.y
-          const dist = Math.sqrt(
-            (d.target.x - d.source.x) ** 2 + dy ** 2
-          ) || 1
-          return mx - (dy / dist) * 30
+          const mx  = (d.source.x + d.target.x) / 2
+          const ddy = d.target.y - d.source.y
+          const dist = Math.sqrt((d.target.x - d.source.x) ** 2 + ddy ** 2) || 1
+          return mx - (ddy / dist) * 30
         })
         .attr('y', d => {
-          const my = (d.source.y + d.target.y) / 2
-          const dx = d.target.x - d.source.x
-          const dist = Math.sqrt(
-            dx ** 2 + (d.target.y - d.source.y) ** 2
-          ) || 1
-          return my + (dx / dist) * 30
+          const my  = (d.source.y + d.target.y) / 2
+          const ddx = d.target.x - d.source.x
+          const dist = Math.sqrt(ddx ** 2 + (d.target.y - d.source.y) ** 2) || 1
+          return my + (ddx / dist) * 30
         })
 
       nodeEl.attr('transform', d => `translate(${d.x},${d.y})`)
     })
 
-    // Initial zoom-to-fit after simulation settles
-    sim.on('end', () => {
-      const bounds = g.node().getBBox()
-      if (!bounds.width) return
-      const padding = 60
-      const scale = Math.min(
-        (width  - padding * 2) / bounds.width,
-        (height - padding * 2) / bounds.height,
-        1.5
-      )
-      const tx = width  / 2 - scale * (bounds.x + bounds.width  / 2)
-      const ty = height / 2 - scale * (bounds.y + bounds.height / 2)
-      svg.transition().duration(600)
-        .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale))
-    })
+    // Zoom-to-fit on fresh (non-transition) loads only
+    if (!isTransition) {
+      sim.on('end', () => {
+        const bounds = g.node().getBBox()
+        if (!bounds.width) return
+        const padding = 60
+        const scale = Math.min(
+          (width  - padding * 2) / bounds.width,
+          (height - padding * 2) / bounds.height,
+          1.5,
+        )
+        const tx = width  / 2 - scale * (bounds.x + bounds.width  / 2)
+        const ty = height / 2 - scale * (bounds.y + bounds.height / 2)
+        svg.transition().duration(600)
+          .call(zoom.transform, d3.zoomIdentity.translate(tx, ty).scale(scale))
+      })
+    }
 
     return () => { sim.stop() }
-  }, [nodes, edges]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [nodes, edges, clusters]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ------------------------------------------------------------------
-  // Selection ring — update without rebuilding the whole graph
+  // Selection ring — updated without rebuilding the whole graph
   // ------------------------------------------------------------------
   useEffect(() => {
     if (!gRef.current) return
     const selGroup = gRef.current.select('.selection')
     selGroup.selectAll('*').remove()
-
     if (!selectedId) return
 
-    // Find the live sim node so we have its position
     const simNode = gRef.current.select('.nodes')
       .selectAll('g.node')
       .filter(d => d.uid === selectedId)
-
     if (simNode.empty()) return
 
     const d = simNode.datum()
+    const r = nodeRadius(d) + 9
 
     selGroup.append('circle')
-      .attr('cx', d.x).attr('cy', d.y)
-      .attr('r', NODE_RADIUS + 9)
+      .attr('cx', d.x).attr('cy', d.y).attr('r', r)
       .attr('fill', 'none')
-      .attr('stroke', '#ffffff')
-      .attr('stroke-width', 2)
-      .attr('opacity', 0.9)
-      .attr('filter', 'url(#glow)')
+      .attr('stroke', '#ffffff').attr('stroke-width', 2)
+      .attr('opacity', 0.9).attr('filter', 'url(#glow)')
       .attr('class', 'selection-ring')
 
-    // Re-draw on every tick so ring follows dragged node
     simRef.current?.on('tick.selection', () => {
-      selGroup.select('.selection-ring')
-        .attr('cx', d.x)
-        .attr('cy', d.y)
+      selGroup.select('.selection-ring').attr('cx', d.x).attr('cy', d.y)
     })
   }, [selectedId])
 
@@ -353,7 +423,7 @@ export default function Graph({ nodes = [], edges = [], selectedId, onSelectNode
         style={{ background: THEME.bgBase }}
       />
 
-      {/* Zoom controls — bottom right */}
+      {/* Zoom controls */}
       <div className="absolute bottom-4 right-4 flex flex-col gap-1">
         {[
           { label: '+', title: 'Zoom in',  fn: zoomIn    },

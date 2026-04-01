@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
+  fetchClusteredProjectGraph,
   fetchProjectGraph,
   fetchProjectRiskSummary,
   propagateRisk as apiPropagateRisk,
@@ -10,42 +11,48 @@ import {
   exportGraph as apiExportGraph,
 } from '../utils/api'
 
+/** Build a virtual cluster node from a ClusterInfo object. */
+function makeClusterNode(cluster) {
+  const highestRisk = ['critical', 'high', 'medium', 'low']
+    .find(r => (cluster.risk_summary[r] ?? 0) > 0) ?? 'low'
+  return {
+    uid:          cluster.id,
+    label:        cluster.label,
+    type:         'subsidiary',   // inherits subsidiary colour
+    risk:         highestRisk,
+    risk_score:   0,
+    _isCluster:   true,
+    _clusterData: cluster,
+    metadata:     { jurisdiction: cluster.jurisdiction },
+  }
+}
+
 /**
  * Central graph state hook, scoped to a single project.
  *
- * Fetches from /api/projects/{projectUid}/graph and
- * /api/projects/{projectUid}/risk/summary so all data is already
- * filtered to this project on the server side.
- *
- * Automatically injects project_id into every node created via addNode()
- * so new nodes are linked to this project in Neo4j.
+ * On mount, fetches the clustered graph view from
+ * /api/projects/{projectUid}/graph/clustered.  When the total node count
+ * is below the backend threshold (30) the response is identical to a full
+ * graph and is_clustered is false.  Above the threshold, :Subsidiary nodes
+ * are grouped into virtual cluster nodes; clusters can be expanded or
+ * collapsed with toggleCluster().
  *
  * @param {string} projectUid  UID of the active project (required)
- *
- * @returns {{
- *   nodes: object[], edges: object[],
- *   riskSummary: object|null,
- *   loading: boolean, error: string|null,
- *   selectedNode: object|null, setSelectedNode: Function,
- *   search: string, setSearch: Function,
- *   activeTypes: string[], toggleType: Function, resetTypes: Function,
- *   activeRisk: string|null, setActiveRisk: Function,
- *   filteredNodes: object[], filteredEdges: object[],
- *   refreshGraph: Function,
- *   addNode: Function, deleteNode: Function,
- *   addEdge: Function, deleteEdge: Function,
- *   propagateRisk: Function,
- *   exportGraph: Function,
- * }}
  */
 export function useGraph(projectUid) {
-  const [nodes,       setNodes]       = useState([])
-  const [edges,       setEdges]       = useState([])
+  // Raw ClusteredGraphResponse from the API
+  const [clusterData,  setClusterData]  = useState(null)
+  // Full unclustered graph — fetched lazily on first cluster expansion
+  const [fullGraph,    setFullGraph]    = useState(null)
+
   const [riskSummary, setRiskSummary] = useState(null)
   const [loading,     setLoading]     = useState(true)
   const [error,       setError]       = useState(null)
-
   const [selectedNode, setSelectedNode] = useState(null)
+
+  // Cluster interaction
+  const [expandedClusters, setExpandedClusters] = useState(new Set())
+  const [isClusteredView,  setIsClusteredView]  = useState(false)
 
   // Filters
   const [search,      setSearch]      = useState('')
@@ -59,12 +66,14 @@ export function useGraph(projectUid) {
   const refreshGraph = useCallback(async () => {
     setLoading(true); setError(null)
     try {
-      const [graph, summary] = await Promise.all([
-        fetchProjectGraph(projectUid),
+      const [clustered, summary] = await Promise.all([
+        fetchClusteredProjectGraph(projectUid),
         fetchProjectRiskSummary(projectUid),
       ])
-      setNodes(graph.nodes)
-      setEdges(graph.edges)
+      setClusterData(clustered)
+      setIsClusteredView(clustered.is_clustered)
+      setExpandedClusters(new Set())
+      setFullGraph(null)
       setRiskSummary(summary)
     } catch {
       setError('Cannot reach the backend. Is it running on :8000?')
@@ -76,38 +85,145 @@ export function useGraph(projectUid) {
   useEffect(() => { refreshGraph() }, [refreshGraph])
 
   // ------------------------------------------------------------------
-  // Filtering  (pure derived state — no extra fetch)
+  // Cluster toggle
   // ------------------------------------------------------------------
 
-  const filteredNodes = nodes.filter(n => {
-    if (search      && !n.label.toLowerCase().includes(search.toLowerCase())) return false
-    if (activeTypes.length && !activeTypes.includes(n.type))                  return false
-    if (activeRisk  && n.risk !== activeRisk)                                 return false
-    return true
-  })
+  const toggleCluster = useCallback(async (clusterId) => {
+    if (expandedClusters.has(clusterId)) {
+      // Collapse
+      setExpandedClusters(prev => {
+        const next = new Set(prev)
+        next.delete(clusterId)
+        return next
+      })
+    } else {
+      // Expand — fetch full graph once if not already loaded
+      if (!fullGraph) {
+        try {
+          const graph = await fetchProjectGraph(projectUid)
+          setFullGraph(graph)
+        } catch { /* silently proceed; expansion shows no children */ }
+      }
+      setExpandedClusters(prev => new Set([...prev, clusterId]))
+    }
+  }, [expandedClusters, fullGraph, projectUid])
 
-  const visibleUids   = new Set(filteredNodes.map(n => n.uid))
-  const filteredEdges = edges.filter(
-    e => visibleUids.has(e.source_uid) && visibleUids.has(e.target_uid)
+  // ------------------------------------------------------------------
+  // Derived: visible nodes (cluster-aware)
+  // ------------------------------------------------------------------
+
+  const visibleNodes = useMemo(() => {
+    if (!clusterData) return []
+
+    const result = [...clusterData.unclustered_nodes]
+
+    if (!isClusteredView) return result  // all nodes already in unclustered_nodes
+
+    for (const cluster of clusterData.clusters) {
+      if (expandedClusters.has(cluster.id)) {
+        // Insert real child nodes from the full graph cache
+        if (fullGraph) {
+          const childSet = new Set(cluster.child_uids)
+          result.push(...fullGraph.nodes.filter(n => childSet.has(n.uid)))
+        }
+      } else {
+        // Insert virtual cluster node
+        result.push(makeClusterNode(cluster))
+      }
+    }
+
+    return result
+  }, [clusterData, fullGraph, expandedClusters, isClusteredView])
+
+  // ------------------------------------------------------------------
+  // Derived: visible edges (cluster-aware)
+  // ------------------------------------------------------------------
+
+  const visibleEdges = useMemo(() => {
+    if (!clusterData) return []
+
+    if (!isClusteredView || expandedClusters.size === 0) {
+      return clusterData.edges
+    }
+
+    const clusterMap = new Map(clusterData.clusters.map(c => [c.id, c]))
+    const seen   = new Set()
+    const result = []
+
+    for (const edge of clusterData.edges) {
+      const tgtCluster = clusterMap.get(edge.target_uid)
+
+      if (tgtCluster && expandedClusters.has(tgtCluster.id) && fullGraph) {
+        // Replace synthetic cluster edge with original per-child edges
+        const childSet = new Set(tgtCluster.child_uids)
+        for (const fe of fullGraph.edges) {
+          if (fe.source_uid === edge.source_uid && childSet.has(fe.target_uid)) {
+            if (!seen.has(fe.uid)) { seen.add(fe.uid); result.push(fe) }
+          }
+        }
+      } else {
+        if (!seen.has(edge.uid)) { seen.add(edge.uid); result.push(edge) }
+      }
+    }
+
+    // Add intra-cluster edges for expanded clusters
+    for (const cluster of clusterData.clusters) {
+      if (!expandedClusters.has(cluster.id) || !fullGraph) continue
+      const childSet = new Set(cluster.child_uids)
+      for (const fe of fullGraph.edges) {
+        if (childSet.has(fe.source_uid) && childSet.has(fe.target_uid)) {
+          if (!seen.has(fe.uid)) { seen.add(fe.uid); result.push(fe) }
+        }
+      }
+    }
+
+    return result
+  }, [clusterData, fullGraph, expandedClusters, isClusteredView])
+
+  // ------------------------------------------------------------------
+  // Filtering (applied on top of visible set)
+  // ------------------------------------------------------------------
+
+  const filteredNodes = useMemo(() => {
+    return visibleNodes.filter(n => {
+      // Virtual cluster nodes: only filter by risk level, not type or search
+      if (n._isCluster) {
+        return !activeRisk || n.risk === activeRisk
+      }
+      if (search && !n.label.toLowerCase().includes(search.toLowerCase())) return false
+      if (activeTypes.length && !activeTypes.includes(n.type)) return false
+      if (activeRisk && n.risk !== activeRisk) return false
+      return true
+    })
+  }, [visibleNodes, search, activeTypes, activeRisk])
+
+  const visibleUids = useMemo(
+    () => new Set(filteredNodes.map(n => n.uid)),
+    [filteredNodes],
+  )
+
+  const filteredEdges = useMemo(
+    () => visibleEdges.filter(
+      e => visibleUids.has(e.source_uid) && visibleUids.has(e.target_uid),
+    ),
+    [visibleEdges, visibleUids],
   )
 
   // ------------------------------------------------------------------
-  // Node CRUD
+  // Node CRUD — re-fetch after mutations to keep clustering accurate
   // ------------------------------------------------------------------
 
-  /** Create a node and link it to this project via project_id. */
   const addNode = useCallback(async (data) => {
     const node = await apiCreateNode({ ...data, project_id: projectUid })
-    setNodes(prev => [...prev, node])
+    await refreshGraph()
     return node
-  }, [projectUid])
+  }, [projectUid, refreshGraph])
 
   const deleteNode = useCallback(async (uid) => {
     await apiDeleteNode(uid)
-    setNodes(prev => prev.filter(n => n.uid !== uid))
-    setEdges(prev => prev.filter(e => e.source_uid !== uid && e.target_uid !== uid))
     setSelectedNode(n => (n?.uid === uid ? null : n))
-  }, [])
+    await refreshGraph()
+  }, [refreshGraph])
 
   // ------------------------------------------------------------------
   // Edge CRUD
@@ -115,28 +231,25 @@ export function useGraph(projectUid) {
 
   const addEdge = useCallback(async (data) => {
     const edge = await apiCreateEdge(data)
-    setEdges(prev => [...prev, edge])
+    await refreshGraph()
     return edge
-  }, [])
+  }, [refreshGraph])
 
   const deleteEdge = useCallback(async (uid) => {
     await apiDeleteEdge(uid)
-    setEdges(prev => prev.filter(e => e.uid !== uid))
-  }, [])
+    await refreshGraph()
+  }, [refreshGraph])
 
   // ------------------------------------------------------------------
   // Risk
   // ------------------------------------------------------------------
 
-  /** Recalculate risk for this project and refresh the graph. */
   const propagateRisk = useCallback(async () => {
     const summary = await apiPropagateRisk(projectUid)
     setRiskSummary(summary)
-    const graph = await fetchProjectGraph(projectUid)
-    setNodes(graph.nodes)
-    setEdges(graph.edges)
+    await refreshGraph()
     return summary
-  }, [projectUid])
+  }, [projectUid, refreshGraph])
 
   // ------------------------------------------------------------------
   // Export
@@ -159,14 +272,15 @@ export function useGraph(projectUid) {
 
   const toggleType = useCallback((type) => {
     setActiveTypes(prev =>
-      prev.includes(type) ? prev.filter(t => t !== type) : [...prev, type]
+      prev.includes(type) ? prev.filter(t => t !== type) : [...prev, type],
     )
   }, [])
 
   const resetTypes = useCallback(() => setActiveTypes([]), [])
 
   return {
-    nodes, edges,
+    nodes: visibleNodes,
+    edges: visibleEdges,
     riskSummary,
     loading, error,
     selectedNode, setSelectedNode,
@@ -179,5 +293,11 @@ export function useGraph(projectUid) {
     addEdge, deleteEdge,
     propagateRisk,
     exportGraph,
+    // Cluster-specific
+    isClusteredView,
+    expandedClusters,
+    toggleCluster,
+    clusters: clusterData?.clusters ?? [],
+    fullGraphNodes: fullGraph?.nodes ?? null,
   }
 }

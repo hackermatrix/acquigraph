@@ -23,6 +23,14 @@ export const fetchProjectGraph = (projectUid) =>
   api.get(`/projects/${projectUid}/graph`).then(r => r.data)
 
 /**
+ * Fetch the graph with subsidiary clustering applied for large projects.
+ * @param {string} projectUid
+ * @returns {Promise<{clusters: object[], unclustered_nodes: object[], edges: object[], is_clustered: boolean}>}
+ */
+export const fetchClusteredProjectGraph = (projectUid) =>
+  api.get(`/projects/${projectUid}/graph/clustered`).then(r => r.data)
+
+/**
  * Clear the database and import the supplied graph payload.
  * @param {{nodes: object[], edges: object[]}} payload
  */
