@@ -17,11 +17,6 @@ export default function ProjectsPage({ projects, loading, onOpen, onDelete, onCr
   const [confirmDelete, setConfirmDelete] = useState(null)
   const [deleting, setDeleting]       = useState(null)
 
-  const handleCreate = async (data) => {
-    const project = await onCreateProject(data)
-    // Auto-open the newly created project
-    onOpen(project)
-  }
 
   const handleDelete = async (e, uid) => {
     e.stopPropagation()
@@ -109,7 +104,8 @@ export default function ProjectsPage({ projects, loading, onOpen, onDelete, onCr
 
       {showModal && (
         <NewProjectModal
-          onSubmit={handleCreate}
+          onCreateProject={onCreateProject}
+          onOpen={onOpen}
           onClose={() => setShowModal(false)}
         />
       )}

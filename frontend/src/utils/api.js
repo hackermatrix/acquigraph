@@ -99,6 +99,15 @@ export const getEdgarCompany  = edgarGetCompany
 export const edgarImport      = (cik) => api.post(`/edgar/import/${cik}`).then(r => r.data)
 export const importFromEdgar  = edgarImport
 
+/**
+ * Run the full EDGAR import pipeline for an existing project.
+ * @param {string} projectUid
+ * @param {string} cik
+ * @returns {Promise<{company: object, subsidiaries_found: number, subsidiaries_imported: number, filing_date: string|null, errors: string[]}>}
+ */
+export const importEdgarToProject = (projectUid, cik) =>
+  api.post(`/edgar/import/${projectUid}`, { cik }).then(r => r.data)
+
 /** @param {string} cik @returns {Promise<object[]>} */
 export const edgarGetAcquisitions  = (cik) => api.get(`/edgar/acquisitions/${cik}`).then(r => r.data)
 export const getEdgarAcquisitions  = edgarGetAcquisitions
