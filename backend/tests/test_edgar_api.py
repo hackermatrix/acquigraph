@@ -3,10 +3,10 @@ Integration tests for the EDGAR API routes.
 
 Strategy:
   - EdgarService is mocked (async context manager) to avoid real HTTP calls.
-  - _fetch_html is mocked to return inline Exhibit 21 HTML.
   - Neo4j writes are real (same instance as other tests) so we can verify
     that the import pipeline actually persists nodes.
-  - A cleanup fixture deletes all nodes created with the test CIK after each test.
+  - A `test_project` fixture creates a project for import tests and
+    deletes it (cascading to all member nodes) after each test.
 """
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from database import db
 
 # ---------------------------------------------------------------------------
 # Shared test data
@@ -24,28 +23,20 @@ _TEST_CIK       = "0009876543"    # fake CIK — won't collide with seed data
 _TEST_ACCESSION = "0009876543-23-000001"
 
 _FAKE_COMPANY = {
-    "name":           "Test Corp",
-    "cik":            _TEST_CIK,
-    "tickers":        ["TEST"],
-    "sic":            "7372",
+    "name":            "Test Corp",
+    "cik":             _TEST_CIK,
+    "tickers":         ["TEST"],
+    "sic":             "7372",
     "sic_description": "Prepackaged Software",
-    "recent_filings": [
-        {
-            "form":                 "10-K",
-            "date":                 "2023-11-01",
-            "accession_number":     _TEST_ACCESSION,
-            "primary_document_url": "https://www.sec.gov/Archives/edgar/data/9876543/test.htm",
-        }
-    ],
+    "recent_filings":  [],
 }
 
-_FAKE_10K_FILINGS = [
-    {
-        "accession_number":     _TEST_ACCESSION,
-        "filing_date":          "2023-11-01",
-        "primary_document_url": "https://www.sec.gov/Archives/edgar/data/9876543/test.htm",
-    }
-]
+# find_latest_10k returns a single dict (the most recent 10-K), not a list
+_FAKE_LATEST_10K = {
+    "accession_number":     _TEST_ACCESSION,
+    "filing_date":          "2023-11-01",
+    "primary_document_url": "https://www.sec.gov/Archives/edgar/data/9876543/test.htm",
+}
 
 _FAKE_EX21_URL = "https://www.sec.gov/Archives/edgar/data/9876543/ex21.htm"
 
@@ -74,12 +65,17 @@ _SEARCH_RESULTS = [
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_edgar_service(**method_returns) -> MagicMock:
     """
     Return a mock class that satisfies `async with EdgarService() as svc:`.
 
     Keyword arguments become coroutine return values on the mock service object.
-    Example: _make_edgar_service(search_companies=[...], get_company={...})
+    Example:
+        _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+        )
     """
     mock_svc = AsyncMock()
     for name, value in method_returns.items():
@@ -87,7 +83,7 @@ def _make_edgar_service(**method_returns) -> MagicMock:
 
     mock_cm = MagicMock()
     mock_cm.__aenter__ = AsyncMock(return_value=mock_svc)
-    mock_cm.__aexit__ = AsyncMock(return_value=None)
+    mock_cm.__aexit__  = AsyncMock(return_value=None)
 
     return MagicMock(return_value=mock_cm)
 
@@ -96,28 +92,24 @@ def _make_edgar_service(**method_returns) -> MagicMock:
 # Fixtures
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture()
-def cleanup_test_cik():
+def test_project(client):
     """
-    Delete all Neo4j nodes whose metadata JSON contains the test CIK string,
-    plus the :Project node created for this import.
-    Runs after each test that uses this fixture.
+    Create a project for import tests.
+    Deleted (with all associated nodes) after each test.
     """
-    yield
-    with db.get_session() as session:
-        session.run(
-            "MATCH (n) WHERE n.metadata CONTAINS $cik DETACH DELETE n",
-            cik=_TEST_CIK,
-        )
-        session.run(
-            "MATCH (p:Project {cik: $cik}) DETACH DELETE p",
-            cik=_TEST_CIK,
-        )
+    r = client.post("/api/projects", json={"name": "EDGAR Test Project [PYTEST]"})
+    assert r.status_code == 201
+    project = r.json()
+    yield project
+    client.delete(f"/api/projects/{project['uid']}")
 
 
 # ---------------------------------------------------------------------------
 # GET /api/edgar/search
 # ---------------------------------------------------------------------------
+
 
 class TestEdgarSearch:
     def test_returns_200_with_results(self, client):
@@ -137,16 +129,16 @@ class TestEdgarSearch:
         with patch("routes.edgar.EdgarService", mock_cls):
             r = client.get("/api/edgar/search", params={"q": "Apple"})
         first = r.json()[0]
-        assert "company_name"    in first
-        assert "cik"             in first
-        assert "ticker"          in first
-        assert "sic_description" in first
+        assert "name"     in first   # mapped from company_name in EdgarSearchResult
+        assert "cik"      in first
+        assert "ticker"   in first
+        assert "industry" in first   # mapped from sic_description
 
     def test_company_name_populated(self, client):
         mock_cls = _make_edgar_service(search_companies=_SEARCH_RESULTS)
         with patch("routes.edgar.EdgarService", mock_cls):
             r = client.get("/api/edgar/search", params={"q": "Apple"})
-        assert r.json()[0]["company_name"] == "Apple Inc."
+        assert r.json()[0]["name"] == "Apple Inc."
 
     def test_missing_query_returns_422(self, client):
         r = client.get("/api/edgar/search")
@@ -163,12 +155,12 @@ class TestEdgarSearch:
         assert r.status_code == 200
         assert r.json() == []
 
-    def test_edgar_502_returns_502(self, client):
+    def test_edgar_service_error_returns_502(self, client):
         mock_svc = AsyncMock()
         mock_svc.search_companies.side_effect = RuntimeError("EDGAR unavailable")
         mock_cm = MagicMock()
         mock_cm.__aenter__ = AsyncMock(return_value=mock_svc)
-        mock_cm.__aexit__ = AsyncMock(return_value=None)
+        mock_cm.__aexit__  = AsyncMock(return_value=None)
         mock_cls = MagicMock(return_value=mock_cm)
 
         with patch("routes.edgar.EdgarService", mock_cls):
@@ -177,167 +169,168 @@ class TestEdgarSearch:
 
 
 # ---------------------------------------------------------------------------
-# POST /api/edgar/import/{cik}
+# POST /api/edgar/import/{project_uid}
 # ---------------------------------------------------------------------------
 
+
 class TestEdgarImport:
-    def test_import_returns_200(self, client, cleanup_test_cik):
+    def test_import_returns_200(self, client, test_project):
         mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
             find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        assert r.status_code == 200
-
-    def test_import_creates_subsidiaries(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        body = r.json()
-        assert body["subsidiaries_created"] == 3
-
-    def test_import_response_shape(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        body = r.json()
-        assert "company_name"         in body
-        assert "company_uid"          in body
-        assert "cik"                  in body
-        assert "subsidiaries_created" in body
-        assert "subsidiaries"         in body
-        assert "exhibit_21_found"     in body
-        assert "warnings"             in body
-
-    def test_import_company_name_matches(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        assert r.json()["company_name"] == "Test Corp"
-
-    def test_import_subsidiary_list_populated(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        subs = r.json()["subsidiaries"]
-        assert len(subs) == 3
-        names = [s["name"] for s in subs]
-        assert "Test Sub Alpha LLC" in names
-
-    def test_import_nodes_persisted_in_neo4j(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            client.post(f"/api/edgar/import/{_TEST_CIK}")
-
-        # Verify nodes actually landed in Neo4j
-        with db.get_session() as session:
-            result = session.run(
-                "MATCH (n) WHERE n.metadata CONTAINS $cik RETURN count(n) AS cnt",
-                cik=_TEST_CIK,
-            ).single()
-        # Company node + 3 subsidiary nodes = 4
-        assert result["cnt"] == 4
-
-    def test_import_exhibit_21_found_true(self, client, cleanup_test_cik):
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
-        assert r.json()["exhibit_21_found"] is True
-
-    def test_import_no_10k_returns_partial_result(self, client, cleanup_test_cik):
-        """When no 10-K exists, import should succeed with 0 subsidiaries."""
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=[],           # no 10-K filings
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
         )
         with patch("routes.edgar.EdgarService", mock_cls):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
         assert r.status_code == 200
-        body = r.json()
-        assert body["subsidiaries_created"] == 0
-        assert body["exhibit_21_found"]     is False
-        assert len(body["warnings"]) > 0
 
-    def test_import_no_exhibit_21_returns_partial_result(self, client, cleanup_test_cik):
-        """When Exhibit 21 is not found, import returns company node only."""
+    def test_import_creates_three_subsidiaries(self, client, test_project):
         mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=None,     # no Exhibit 21
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
         )
         with patch("routes.edgar.EdgarService", mock_cls):
-            r = client.post(f"/api/edgar/import/{_TEST_CIK}")
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        body = r.json()
+        assert body["subsidiaries_found"]    == 3
+        assert body["subsidiaries_imported"] == 3
+
+    def test_import_response_shape(self, client, test_project):
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        body = r.json()
+        assert "company"               in body
+        assert "subsidiaries_found"    in body
+        assert "subsidiaries_imported" in body
+        assert "filing_date"           in body
+        assert "errors"                in body
+
+    def test_import_company_node_label(self, client, test_project):
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        assert r.json()["company"]["label"] == "Test Corp"
+
+    def test_import_filing_date_populated(self, client, test_project):
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        assert r.json()["filing_date"] == "2023-11-01"
+
+    def test_import_nodes_persisted_in_neo4j(self, client, test_project):
+        """Project graph must contain 1 Company + 3 Subsidiary nodes after import."""
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+
+        graph = client.get(f"/api/projects/{test_project['uid']}/graph").json()
+        assert len(graph["nodes"]) == 4  # 1 Company + 3 Subsidiaries
+
+    def test_import_no_10k_returns_partial_success(self, client, test_project):
+        """Import with no 10-K filing must succeed with 0 subsidiaries and an error message."""
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=None,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
         assert r.status_code == 200
         body = r.json()
-        assert body["subsidiaries_created"] == 0
-        assert body["exhibit_21_found"]     is False
+        assert body["subsidiaries_imported"] == 0
+        assert len(body["errors"]) > 0
 
-    def test_import_nonexistent_cik_returns_404(self, client):
-        """When EDGAR does not recognise the CIK, the route should 404."""
-        mock_cls = _make_edgar_service(get_company={})   # empty → not found
+    def test_import_no_exhibit_21_returns_partial_success(self, client, test_project):
+        """Import without Exhibit 21 must return the company node with 0 subsidiaries."""
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=None,
+        )
         with patch("routes.edgar.EdgarService", mock_cls):
-            r = client.post("/api/edgar/import/0000000000")
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        assert r.status_code == 200
+        assert r.json()["subsidiaries_imported"] == 0
+
+    def test_import_nonexistent_project_returns_404(self, client):
+        r = client.post(
+            "/api/edgar/import/nonexistent-project-uid",
+            json={"cik": _TEST_CIK},
+        )
         assert r.status_code == 404
 
-    def test_second_import_same_cik_does_not_duplicate_company(self, client, cleanup_test_cik):
-        """Importing the same CIK twice must reuse the existing Company node."""
-        mock_cls = _make_edgar_service(
-            get_company=_FAKE_COMPANY,
-            get_10k_filings=_FAKE_10K_FILINGS,
-            find_exhibit_21_url=_FAKE_EX21_URL,
-        )
-        with (
-            patch("routes.edgar.EdgarService", mock_cls),
-            patch("routes.edgar._fetch_html", new_callable=AsyncMock, return_value=_EXHIBIT_21_HTML),
-        ):
-            r1 = client.post(f"/api/edgar/import/{_TEST_CIK}")
-            r2 = client.post(f"/api/edgar/import/{_TEST_CIK}")
+    def test_import_nonexistent_cik_returns_404(self, client, test_project):
+        """Empty response from EDGAR (unknown CIK) must return 404."""
+        mock_cls = _make_edgar_service(get_company_submissions={})
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": "0000000000"},
+            )
+        assert r.status_code == 404
 
-        assert r1.json()["company_uid"] == r2.json()["company_uid"]
+    def test_second_import_same_cik_reuses_company_node(self, client, test_project):
+        """Re-importing the same CIK must reuse the existing Company node (dedup)."""
+        mock_cls = _make_edgar_service(
+            get_company_submissions=_FAKE_COMPANY,
+            find_latest_10k=_FAKE_LATEST_10K,
+            find_exhibit_21_url=_FAKE_EX21_URL,
+            fetch_exhibit_21_html=_EXHIBIT_21_HTML,
+        )
+        with patch("routes.edgar.EdgarService", mock_cls):
+            r1 = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+            r2 = client.post(
+                f"/api/edgar/import/{test_project['uid']}",
+                json={"cik": _TEST_CIK},
+            )
+        assert r1.json()["company"]["uid"] == r2.json()["company"]["uid"]

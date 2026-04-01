@@ -94,6 +94,8 @@ cd backend && python -m backend.seed
 open http://localhost:5173
 ```
 
+You'll land on the **Projects** page. Click **New project** to search for a company by name or ticker — AcquiGraph will pull its subsidiary list from SEC EDGAR automatically. Or click **Or create manually** to build a graph from scratch.
+
 ### Development Setup (Manual)
 ```bash
 # 1. Start Neo4j
@@ -174,12 +176,15 @@ RETURN path
 - [x] Docker Compose for one-command setup
 - [x] Neo4j Browser for direct data exploration
 
-### Phase 2 — OSINT Integration (Planned)
+### Phase 2 — OSINT Integration (Current)
+- [x] Pull subsidiary lists from SEC EDGAR Exhibit 21 filings (no API key needed)
+- [x] Multi-project workspace — isolate each company in its own graph
+- [x] Autocomplete company search with industry and ticker data from EDGAR
+- [x] Automatic risk recalculation after each EDGAR import
 - [ ] Auto-discover subdomains via Certificate Transparency logs (crt.sh)
 - [ ] WHOIS lookups for domain ownership verification
 - [ ] Shodan/Censys integration for exposed services
 - [ ] DNS enumeration for acquired domains
-- [ ] Pull acquisition data from SEC EDGAR / Crunchbase API
 
 ### Phase 3 — GRC Layer (Planned)
 - [ ] Map assets to compliance frameworks (NIST CSF, ISO 27001, SOC 2)
@@ -187,6 +192,29 @@ RETURN path
 - [ ] Vendor risk scoring with questionnaire integration
 - [ ] PDF risk assessment report generation
 - [ ] Audit trail and evidence collection
+
+---
+
+## 🔍 SEC EDGAR Integration
+
+AcquiGraph can automatically populate a project's graph by pulling subsidiary data from public SEC filings — no API key required.
+
+### How It Works
+
+1. Search for a company by name or ticker on the **New Project** screen
+2. AcquiGraph queries the [SEC EDGAR full-text search](https://efts.sec.gov/) to find the company's CIK
+3. The most recent **10-K filing** is located and its **Exhibit 21** attachment is fetched
+4. Exhibit 21 lists every subsidiary — AcquiGraph parses the HTML table and creates `:Subsidiary` nodes linked to the parent `:Company` via `[:ACQUIRED]` edges
+5. Risk scores are recalculated for the new graph
+
+### What You Get
+
+- Parent `:Company` node with ticker, SIC code, and industry
+- One `:Subsidiary` node per Exhibit 21 entry with jurisdiction metadata
+- `[:ACQUIRED]` edges connecting parent → subsidiaries
+- Risk propagation run automatically
+
+> **Data source:** [SEC EDGAR](https://www.sec.gov/edgar/) is a free public database maintained by the U.S. Securities and Exchange Commission. No API key or registration is needed.
 
 ---
 
@@ -230,40 +258,55 @@ acquigraph/
 │   ├── requirements.txt
 │   ├── models/
 │   │   ├── graph.py           # Node, Edge, Graph Pydantic models
+│   │   ├── project.py         # Project Pydantic models
 │   │   └── risk.py            # Risk score models
 │   ├── routes/
 │   │   ├── nodes.py           # Node CRUD endpoints
 │   │   ├── edges.py           # Edge CRUD endpoints
 │   │   ├── graph.py           # Full graph + import/export
-│   │   └── risk.py            # Risk scoring endpoints
+│   │   ├── projects.py        # Project CRUD + scoped graph/risk
+│   │   ├── risk.py            # Risk scoring endpoints
+│   │   └── edgar.py           # SEC EDGAR search + import pipeline
 │   ├── services/
 │   │   ├── neo4j_service.py   # All Cypher queries
-│   │   └── risk_engine.py     # Risk calculation + propagation
+│   │   ├── risk_engine.py     # Risk calculation + propagation
+│   │   ├── edgar_service.py   # SEC EDGAR API client (httpx)
+│   │   └── edgar_parser.py    # Exhibit 21 HTML parser
 │   └── tests/
 │       ├── conftest.py
 │       ├── test_models.py
 │       ├── test_risk.py
-│       └── test_api.py
+│       ├── test_api.py
+│       ├── test_projects_api.py
+│       ├── test_edgar_api.py
+│       └── test_edgar_parser.py
 ├── frontend/
 │   ├── Dockerfile
 │   ├── package.json
 │   ├── vite.config.js
 │   ├── tailwind.config.js
 │   └── src/
-│       ├── App.jsx
+│       ├── App.jsx             # Top-level router (projects ↔ workspace)
+│       ├── pages/
+│       │   ├── ProjectsPage.jsx  # Landing — project list + create
+│       │   └── WorkspacePage.jsx # Graph editor for one project
 │       ├── components/
-│       │   ├── Graph.jsx         # D3 force-directed graph
-│       │   ├── NodePanel.jsx     # Node detail sidebar
-│       │   ├── AddNodeModal.jsx  # Add node form
-│       │   ├── AddEdgeModal.jsx  # Add edge form
-│       │   ├── SearchBar.jsx     # Search & filter
-│       │   ├── RiskDashboard.jsx # Risk summary cards
-│       │   └── EdgeLegend.jsx    # Edge type legend
+│       │   ├── Graph.jsx           # D3 force-directed graph
+│       │   ├── NodePanel.jsx       # Node detail sidebar
+│       │   ├── AddNodeModal.jsx    # Add node form
+│       │   ├── AddEdgeModal.jsx    # Add edge form
+│       │   ├── NewProjectModal.jsx # EDGAR search + import flow
+│       │   ├── ImportProgress.jsx  # Animated import pipeline
+│       │   ├── EdgarSearch.jsx     # In-workspace EDGAR import
+│       │   ├── SearchBar.jsx       # Node search
+│       │   ├── FilterBar.jsx       # Node type filter
+│       │   ├── RiskDashboard.jsx   # Risk summary cards
+│       │   └── EdgeLegend.jsx      # Edge type legend
 │       ├── hooks/
-│       │   └── useGraph.js       # Graph state management
+│       │   └── useGraph.js         # Graph state scoped to a project
 │       └── utils/
-│           ├── api.js            # Backend API client
-│           └── constants.js      # Colors and config
+│           ├── api.js              # Backend API client
+│           └── constants.js        # Colors and config
 ├── data/
 │   └── sample_graph.json
 └── docs/
@@ -275,22 +318,49 @@ acquigraph/
 
 ## 🔌 API Reference
 
+### Projects
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/projects` | List all projects |
+| `POST` | `/api/projects` | Create a project manually |
+| `GET` | `/api/projects/{uid}` | Get project details + counts |
+| `DELETE` | `/api/projects/{uid}` | Delete project and all its nodes |
+| `GET` | `/api/projects/{uid}/graph` | Graph scoped to one project |
+| `GET` | `/api/projects/{uid}/risk/summary` | Risk summary for one project |
+
+### Graph
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `GET` | `/api/health` | Health check (includes Neo4j status) |
 | `GET` | `/api/graph` | Full graph (all nodes + edges) |
 | `POST` | `/api/graph/import` | Import graph from JSON |
 | `GET` | `/api/graph/export` | Export graph as JSON |
+
+### Nodes & Edges
+| Method | Endpoint | Description |
+|--------|----------|-------------|
 | `POST` | `/api/nodes` | Create a node |
 | `GET` | `/api/nodes/{uid}` | Get node with connections |
 | `PUT` | `/api/nodes/{uid}` | Update node |
 | `DELETE` | `/api/nodes/{uid}` | Delete node (cascade) |
 | `POST` | `/api/edges` | Create an edge |
 | `DELETE` | `/api/edges/{uid}` | Delete an edge |
+
+### Risk
+| Method | Endpoint | Description |
+|--------|----------|-------------|
 | `GET` | `/api/risk/summary` | Risk summary statistics |
 | `GET` | `/api/risk/node/{uid}` | Risk score for a node |
 | `POST` | `/api/risk/propagate` | Recalculate all risk scores |
 | `GET` | `/api/risk/attack-paths/{uid}` | Attack paths from a company |
+
+### SEC EDGAR
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/edgar/search?q={name}` | Search companies by name or ticker |
+| `POST` | `/api/edgar/import/{project_uid}` | Import subsidiary list from Exhibit 21 |
+| `GET` | `/api/edgar/company/{cik}` | Company profile + recent filings |
+| `GET` | `/api/edgar/acquisitions/{cik}` | 8-K acquisition filing history |
 
 Full interactive API docs available at `http://localhost:8000/docs` (Swagger UI).
 
