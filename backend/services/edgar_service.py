@@ -136,6 +136,17 @@ class EdgarService:
     # 2. Get company profile
     # ------------------------------------------------------------------
 
+    async def get_company_submissions(self, cik: str) -> dict:
+        """
+        Fetch company metadata and recent filings from the EDGAR submissions JSON.
+
+        Alias for get_company() using the canonical spec method name.
+
+        Returns:
+            name, cik, tickers, sic, sic_description, recent_filings
+        """
+        return await self.get_company(cik)
+
     async def get_company(self, cik: str) -> dict:
         """
         Fetch company metadata and recent filings from submissions JSON.
@@ -190,8 +201,19 @@ class EdgarService:
         }
 
     # ------------------------------------------------------------------
-    # 3. Get 10-K filings
+    # 3. Find latest 10-K / get all 10-K filings
     # ------------------------------------------------------------------
+
+    async def find_latest_10k(self, cik: str) -> dict | None:
+        """
+        Return the most recent 10-K or 10-K/A filing for a company.
+
+        Returns a dict with:
+            accession_number, filing_date, primary_document_url
+        or None if no 10-K exists.
+        """
+        filings = await self.get_10k_filings(cik)
+        return filings[0] if filings else None
 
     async def get_10k_filings(self, cik: str) -> list[dict]:
         """
@@ -319,7 +341,39 @@ class EdgarService:
         return documents
 
     # ------------------------------------------------------------------
-    # 6. Find Exhibit 21 URL
+    # 6. Fetch Exhibit 21 HTML
+    # ------------------------------------------------------------------
+
+    async def fetch_exhibit_21_html(self, url: str) -> str:
+        """
+        Fetch the raw HTML content of an Exhibit 21 document.
+
+        Args:
+            url: Full EDGAR URL returned by find_exhibit_21_url().
+
+        Returns:
+            Raw HTML string.
+
+        Raises:
+            RuntimeError: on 404, 403, timeout, or any HTTP error.
+        """
+        try:
+            resp = await self._get(url)
+            return resp.text
+        except httpx.HTTPStatusError as exc:
+            code = exc.response.status_code
+            if code == 404:
+                raise RuntimeError(f"Exhibit 21 document not found (404): {url}") from exc
+            if code == 403:
+                raise RuntimeError(f"Access denied fetching Exhibit 21 (403): {url}") from exc
+            raise RuntimeError(f"HTTP {code} fetching Exhibit 21: {url}") from exc
+        except httpx.TimeoutException as exc:
+            raise RuntimeError(f"Timeout fetching Exhibit 21: {url}") from exc
+        except Exception as exc:
+            raise RuntimeError(f"Error fetching Exhibit 21: {exc}") from exc
+
+    # ------------------------------------------------------------------
+    # 7. Find Exhibit 21 URL
     # ------------------------------------------------------------------
 
     async def find_exhibit_21_url(
