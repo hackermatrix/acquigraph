@@ -508,6 +508,72 @@ class Neo4jService:
         record = result.single()
         return record is not None and record["deleted"] > 0
 
+    def update_project_metadata(
+        self,
+        uid: str,
+        name: Optional[str] = None,
+        cik: Optional[str] = None,
+        ticker: Optional[str] = None,
+        industry: Optional[str] = None,
+        sic_code: Optional[str] = None,
+    ) -> Optional[ProjectResponse]:
+        """
+        Patch mutable fields on an existing :Project node.
+
+        Only non-None keyword arguments are written; omitted fields are left
+        unchanged.  Always updates the ``updated_at`` timestamp.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        sets: list[str] = ["p.updated_at = $now"]
+        params: dict = {"uid": uid, "now": now}
+
+        if name is not None:
+            sets.append("p.name = $name")
+            params["name"] = name
+        if cik is not None:
+            sets.append("p.cik = $cik")
+            params["cik"] = cik
+        if ticker is not None:
+            sets.append("p.ticker = $ticker")
+            params["ticker"] = ticker
+        if industry is not None:
+            sets.append("p.industry = $industry")
+            params["industry"] = industry
+        if sic_code is not None:
+            sets.append("p.sic_code = $sic_code")
+            params["sic_code"] = sic_code
+
+        result = self._session.run(
+            f"MATCH (p:Project {{uid: $uid}}) SET {', '.join(sets)} RETURN p",
+            **params,
+        )
+        record = result.single()
+        if record is None:
+            return None
+        return _parse_project(record["p"])
+
+    def find_company_by_cik(
+        self, cik: str, project_uid: str
+    ) -> Optional[NodeResponse]:
+        """
+        Return the first :Company node in *project_uid* whose metadata JSON
+        contains the given CIK string, or None if no such node exists.
+
+        Used by the EDGAR import pipeline to avoid creating duplicate company
+        nodes when the same CIK is imported more than once into a project.
+        """
+        result = self._session.run(
+            "MATCH (n:Company)-[:BELONGS_TO]->(p:Project {uid: $proj_uid}) "
+            "WHERE n.metadata CONTAINS $cik "
+            "RETURN n LIMIT 1",
+            proj_uid=project_uid,
+            cik=cik,
+        )
+        record = result.single()
+        if record is None:
+            return None
+        return _parse_node(record["n"])
+
     def link_node_to_project(self, node_uid: str, project_uid: str) -> None:
         """Create a BELONGS_TO edge from an existing node to a :Project."""
         self._session.run(

@@ -1,24 +1,34 @@
 """
-EDGAR API routes — company search, lookup, subsidiary import, acquisition history.
+EDGAR API routes.
 
-All EDGAR I/O is async (httpx).  Neo4j writes use a sync session via the
-existing db singleton, acquired inside the async route with run_in_executor
-so we never block the event loop.
+GET  /api/edgar/search?q={query}         — Company search (autocomplete, top 10)
+POST /api/edgar/import/{project_uid}     — Full EDGAR import pipeline for an existing project
+GET  /api/edgar/company/{cik}            — Company profile + recent filing history
+GET  /api/edgar/acquisitions/{cik}       — 8-K Item 2.01 acquisition filings
+
+All EDGAR I/O is async (httpx via EdgarService).
+Neo4j writes use a sync session from the db singleton acquired inside
+each route; the async context manager keeps the httpx session open for
+the duration of the pipeline to honour the service-level rate limit.
 """
 from __future__ import annotations
 
-import asyncio
 from typing import Optional
 
-import httpx
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from database import db
-from models.graph import EdgeCreate, EdgeType, NodeCreate, NodeType, RiskLevel
-from models.project import ProjectCreate
+from models.graph import (
+    EdgeCreate,
+    EdgeType,
+    NodeCreate,
+    NodeResponse,
+    NodeType,
+    RiskLevel,
+)
+from services.edgar_parser import parse_8k_acquisition, parse_exhibit_21
 from services.edgar_service import EdgarService
-from services.edgar_parser import parse_exhibit_21
 from services.neo4j_service import Neo4jService
 from services.risk_engine import RiskEngine
 
@@ -26,14 +36,27 @@ router = APIRouter(prefix="/api/edgar", tags=["edgar"])
 
 
 # ---------------------------------------------------------------------------
-# Response models
+# Request / Response models
 # ---------------------------------------------------------------------------
 
+
 class EdgarSearchResult(BaseModel):
-    company_name:    str
-    cik:             str
-    ticker:          str
-    sic_description: str
+    name:     str
+    cik:      str
+    ticker:   str
+    industry: str
+
+
+class ImportRequest(BaseModel):
+    cik: str
+
+
+class ImportResponse(BaseModel):
+    company:               NodeResponse
+    subsidiaries_found:    int
+    subsidiaries_imported: int
+    filing_date:           Optional[str] = None
+    errors:                list[str]
 
 
 class EdgarFiling(BaseModel):
@@ -53,22 +76,6 @@ class EdgarCompanyDetail(BaseModel):
     recent_8k:       list[EdgarFiling]
 
 
-class EdgarImportedSubsidiary(BaseModel):
-    name:         str
-    jurisdiction: str
-    node_uid:     str
-
-
-class EdgarImportResult(BaseModel):
-    company_name:         str
-    company_uid:          str
-    cik:                  str
-    subsidiaries_created: int
-    subsidiaries:         list[EdgarImportedSubsidiary]
-    exhibit_21_found:     bool
-    warnings:             list[str]
-
-
 class EdgarAcquisition(BaseModel):
     accession_number:    str
     filing_date:         str
@@ -79,22 +86,23 @@ class EdgarAcquisition(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Dependency — shared EDGAR client per request
-# ---------------------------------------------------------------------------
-
-# Routes instantiate EdgarService inline as an async context manager
-# so the httpx session is opened and closed within each request.
-
-
-# ---------------------------------------------------------------------------
 # 1. Search
 # ---------------------------------------------------------------------------
+
 
 @router.get("/search", response_model=list[EdgarSearchResult])
 async def search_companies(q: str = Query(..., min_length=2)):
     """
-    Full-text search EDGAR for companies with 10-K filings.
-    Returns up to 10 results — used by the frontend autocomplete.
+    Full-text EDGAR search for companies with 10-K filings.
+
+    Queries the EFTS full-text index and deduplicates by CIK.
+    Returns up to 10 results — designed for frontend autocomplete use.
+
+    Response fields:
+        name     — display name as reported to the SEC
+        cik      — zero-padded 10-digit CIK
+        ticker   — primary exchange ticker (empty string if none)
+        industry — SIC description (e.g. "Electronic Computers")
     """
     async with EdgarService() as svc:
         try:
@@ -104,46 +112,220 @@ async def search_companies(q: str = Query(..., min_length=2)):
 
     return [
         EdgarSearchResult(
-            company_name=r.get("company_name", ""),
+            name=r.get("company_name", ""),
             cik=r.get("cik", ""),
             ticker=r.get("ticker", ""),
-            sic_description=r.get("sic_description", ""),
+            industry=r.get("sic_description", ""),
         )
         for r in results
     ]
 
 
 # ---------------------------------------------------------------------------
-# 2. Company detail
+# 2. Import pipeline
 # ---------------------------------------------------------------------------
+
+
+@router.post("/import/{project_uid}", response_model=ImportResponse)
+async def import_company(project_uid: str, body: ImportRequest):
+    """
+    Full EDGAR → Neo4j import pipeline scoped to an existing project.
+
+    Pipeline steps
+    --------------
+    a. Verify the project exists in Neo4j (404 if not found).
+    b. Fetch company submissions JSON from EDGAR.
+    c. Update the project node with company details (name, ticker, industry).
+    d. Create (or reuse) a :Company node linked to the project.
+    e. Find the most recent 10-K filing.
+    f. Locate the Exhibit 21 attachment URL inside that filing.
+    g. Fetch the Exhibit 21 HTML.
+    h. Parse subsidiary entries from the HTML.
+    i. For each parsed subsidiary:
+         - Create :Subsidiary node (label=name, metadata includes jurisdiction)
+         - Create [:ACQUIRED] edge from Company → Subsidiary
+         - Create [:BELONGS_TO] edge to Project  (via NodeCreate.project_id)
+    j. Run risk propagation scoped to this project.
+    k. Return a full import summary including any per-subsidiary errors.
+
+    Partial-success behaviour
+    -------------------------
+    Individual subsidiary failures are collected in ``errors`` and do not
+    abort the import — successfully parsed subsidiaries are always written.
+    If Exhibit 21 is not found, the Company node is still created and
+    ``subsidiaries_found=0`` is returned with an explanation in ``errors``.
+    """
+    cik = body.cik.strip()
+    errors: list[str] = []
+
+    # a. Verify the project exists
+    with db.get_session() as session:
+        project = Neo4jService(session).get_project(project_uid)
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Project '{project_uid}' not found.",
+        )
+
+    async with EdgarService() as svc:
+
+        # b. Fetch company metadata from EDGAR
+        try:
+            company_data = await svc.get_company_submissions(cik)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        if not company_data:
+            raise HTTPException(
+                status_code=404,
+                detail=f"CIK '{cik}' not found on EDGAR.",
+            )
+
+        # c. Update the project node with EDGAR company details
+        with db.get_session() as session:
+            Neo4jService(session).update_project_metadata(
+                uid=project_uid,
+                name=company_data["name"],
+                cik=company_data["cik"],
+                ticker=company_data["tickers"][0] if company_data["tickers"] else None,
+                industry=company_data.get("sic_description"),
+                sic_code=company_data.get("sic"),
+            )
+
+        # d. Create (or reuse) the :Company node
+        company_node = _upsert_company_node(company_data, project_uid)
+
+        # e. Find the most recent 10-K
+        try:
+            latest_10k = await svc.find_latest_10k(cik)
+        except RuntimeError as exc:
+            errors.append(f"Could not fetch 10-K filings: {exc}")
+            latest_10k = None
+
+        if latest_10k is None:
+            errors.append(
+                "No 10-K filings found on EDGAR — "
+                "company node created without subsidiaries."
+            )
+            return ImportResponse(
+                company=company_node,
+                subsidiaries_found=0,
+                subsidiaries_imported=0,
+                filing_date=None,
+                errors=errors,
+            )
+
+        filing_date = latest_10k["filing_date"]
+        accession   = latest_10k["accession_number"]
+
+        # f. Locate Exhibit 21 URL
+        try:
+            ex21_url = await svc.find_exhibit_21_url(cik, accession)
+        except RuntimeError as exc:
+            errors.append(f"Error locating Exhibit 21: {exc}")
+            ex21_url = None
+
+        if ex21_url is None:
+            errors.append(
+                f"Exhibit 21 not found in 10-K filed {filing_date}. "
+                "Company node created without subsidiaries."
+            )
+            return ImportResponse(
+                company=company_node,
+                subsidiaries_found=0,
+                subsidiaries_imported=0,
+                filing_date=filing_date,
+                errors=errors,
+            )
+
+        # g. Fetch Exhibit 21 HTML
+        try:
+            ex21_html = await svc.fetch_exhibit_21_html(ex21_url)
+        except RuntimeError as exc:
+            errors.append(f"Could not fetch Exhibit 21 HTML: {exc}")
+            return ImportResponse(
+                company=company_node,
+                subsidiaries_found=0,
+                subsidiaries_imported=0,
+                filing_date=filing_date,
+                errors=errors,
+            )
+
+        # h. Parse subsidiaries
+        try:
+            parsed_subs = parse_exhibit_21(ex21_html)
+        except Exception as exc:
+            errors.append(f"Exhibit 21 parse error: {exc}")
+            parsed_subs = []
+
+        subsidiaries_found = len(parsed_subs)
+
+        # i. Write Subsidiary nodes + edges
+        imported_count = 0
+        for sub in parsed_subs:
+            try:
+                _create_subsidiary_node(
+                    company_uid=company_node.uid,
+                    sub=sub,
+                    parent_name=company_data["name"],
+                    project_uid=project_uid,
+                )
+                imported_count += 1
+            except Exception as exc:
+                errors.append(f"Failed to import '{sub.get('name', '?')}': {exc}")
+
+    # j. Risk propagation (outside the EdgarService context — pure Neo4j work)
+    try:
+        with db.get_session() as session:
+            RiskEngine(session).propagate_risk(project_uid=project_uid)
+    except Exception as exc:
+        errors.append(f"Risk propagation warning: {exc}")
+
+    return ImportResponse(
+        company=company_node,
+        subsidiaries_found=subsidiaries_found,
+        subsidiaries_imported=imported_count,
+        filing_date=filing_date,
+        errors=errors,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Company detail
+# ---------------------------------------------------------------------------
+
 
 @router.get("/company/{cik}", response_model=EdgarCompanyDetail)
 async def get_company(cik: str):
     """
-    Full company profile from EDGAR submissions JSON.
-    Includes the 5 most recent 10-K and 8-K filings.
+    Company profile from the EDGAR submissions JSON.
+
+    Returns company metadata (name, tickers, SIC) plus the five most recent
+    10-K and 8-K filings.  Useful for inspecting what EDGAR has before
+    triggering a full import.
     """
     async with EdgarService() as svc:
         try:
             company = await svc.get_company(cik)
             if not company:
-                raise HTTPException(status_code=404, detail=f"CIK '{cik}' not found on EDGAR.")
-
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"CIK '{cik}' not found on EDGAR.",
+                )
             tenk = await svc.get_10k_filings(cik)
-            eightk_raw = company["recent_filings"]
         except HTTPException:
             raise
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     recent_8k = [
-        EdgarFiling(**{
-            "form":                 f["form"],
-            "date":                 f["date"],
-            "accession_number":     f["accession_number"],
-            "primary_document_url": f["primary_document_url"],
-        })
-        for f in eightk_raw
+        EdgarFiling(
+            form=f["form"],
+            date=f["date"],
+            accession_number=f["accession_number"],
+            primary_document_url=f["primary_document_url"],
+        )
+        for f in company["recent_filings"]
         if f["form"] == "8-K"
     ][:5]
 
@@ -167,150 +349,19 @@ async def get_company(cik: str):
 
 
 # ---------------------------------------------------------------------------
-# 3. Import company + subsidiaries from Exhibit 21
+# 4. Acquisition history (8-K Item 2.01)
 # ---------------------------------------------------------------------------
 
-@router.post("/import/{cik}", response_model=EdgarImportResult)
-async def import_company(cik: str):
-    """
-    Full EDGAR → Neo4j import pipeline:
-
-    1. Fetch company metadata from EDGAR.
-    2. Create (or reuse) a :Company node in Neo4j.
-    3. Locate the most recent 10-K filing.
-    4. Find the Exhibit 21 URL inside that filing.
-    5. Fetch and parse the Exhibit 21 HTML.
-    6. For each parsed subsidiary: create :Subsidiary node + [:ACQUIRED] edge.
-    7. Run risk propagation across the updated graph.
-
-    Returns a full import summary including any warnings for partial failures.
-    """
-    warnings: list[str] = []
-
-    # ---- Step 1: fetch company from EDGAR ----
-    async with EdgarService() as svc:
-        try:
-            company_data = await svc.get_company(cik)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        if not company_data:
-            raise HTTPException(status_code=404, detail=f"CIK '{cik}' not found on EDGAR.")
-
-        # ---- Step 2: create (or reuse) a :Project node for this CIK ----
-        with db.get_session() as _s:
-            project = Neo4jService(_s).upsert_project_by_cik(ProjectCreate(
-                name=company_data["name"],
-                cik=company_data["cik"],
-                ticker=company_data["tickers"][0] if company_data["tickers"] else None,
-                industry=company_data.get("sic_description"),
-                sic_code=company_data.get("sic"),
-            ))
-
-        # ---- Step 3: create Company node and link it to the project ----
-        company_node = _upsert_company(company_data, project_uid=project.uid)
-
-        # ---- Step 3: find most recent 10-K ----
-        try:
-            tenk_filings = await svc.get_10k_filings(cik)
-        except RuntimeError as exc:
-            warnings.append(f"Could not fetch 10-K list: {exc}")
-            tenk_filings = []
-
-        if not tenk_filings:
-            warnings.append("No 10-K filings found — importing company node only.")
-            return EdgarImportResult(
-                company_name=company_data["name"],
-                company_uid=company_node.uid,
-                cik=company_data["cik"],
-                subsidiaries_created=0,
-                subsidiaries=[],
-                exhibit_21_found=False,
-                warnings=warnings,
-            )
-
-        latest_10k = tenk_filings[0]
-
-        # ---- Step 4: find Exhibit 21 ----
-        try:
-            ex21_url = await svc.find_exhibit_21_url(cik, latest_10k["accession_number"])
-        except RuntimeError as exc:
-            warnings.append(f"Error locating Exhibit 21: {exc}")
-            ex21_url = None
-
-        if not ex21_url:
-            warnings.append(
-                f"Exhibit 21 not found in 10-K filed {latest_10k['filing_date']}. "
-                "Importing company node only."
-            )
-            return EdgarImportResult(
-                company_name=company_data["name"],
-                company_uid=company_node.uid,
-                cik=company_data["cik"],
-                subsidiaries_created=0,
-                subsidiaries=[],
-                exhibit_21_found=False,
-                warnings=warnings,
-            )
-
-        # ---- Step 5: fetch and parse Exhibit 21 HTML ----
-        try:
-            ex21_html = await _fetch_html(ex21_url)
-            parsed_subs = parse_exhibit_21(ex21_html)
-        except Exception as exc:
-            warnings.append(f"Could not parse Exhibit 21: {exc}")
-            parsed_subs = []
-
-        if not parsed_subs:
-            warnings.append("Exhibit 21 found but contained no parseable subsidiaries.")
-
-        # ---- Step 6: create Subsidiary nodes + ACQUIRED edges ----
-        created: list[EdgarImportedSubsidiary] = []
-        for sub in parsed_subs:
-            try:
-                sub_node, edge = _create_subsidiary(
-                    company_node.uid, sub, company_data,
-                    project_uid=project.uid,
-                )
-                created.append(EdgarImportedSubsidiary(
-                    name=sub_node.label,
-                    jurisdiction=sub.get("jurisdiction", ""),
-                    node_uid=sub_node.uid,
-                ))
-            except Exception as exc:
-                warnings.append(f"Failed to import subsidiary '{sub.get('name', '?')}': {exc}")
-
-    # ---- Step 7: run risk propagation scoped to this project ----
-    try:
-        with db.get_session() as session:
-            RiskEngine(session).propagate_risk(project_uid=project.uid)
-    except Exception as exc:
-        warnings.append(f"Risk propagation failed: {exc}")
-
-    return EdgarImportResult(
-        company_name=company_data["name"],
-        company_uid=company_node.uid,
-        cik=company_data["cik"],
-        subsidiaries_created=len(created),
-        subsidiaries=created,
-        exhibit_21_found=True,
-        warnings=warnings,
-    )
-
-
-# ---------------------------------------------------------------------------
-# 4. Acquisition history from 8-K Item 2.01 filings
-# ---------------------------------------------------------------------------
 
 @router.get("/acquisitions/{cik}", response_model=list[EdgarAcquisition])
 async def get_acquisitions(cik: str):
     """
-    Return all 8-K Item 2.01 filings (acquisition completions) for a company.
-    Parses each filing for target company, date, and deal value.
-    Informational only — use POST /api/edgar/import/{cik} to import.
-    """
-    from services.edgar_parser import parse_8k_acquisition
+    Return 8-K Item 2.01 (Completion of Acquisition) filings for a company.
 
+    Each entry is enriched with target name, date, and deal value parsed
+    from the filing text on a best-effort basis.  Informational only —
+    use POST /api/edgar/import/{project_uid} to write data to Neo4j.
+    """
     async with EdgarService() as svc:
         try:
             filings = await svc.get_8k_filings(cik, item_filter="2.01")
@@ -325,8 +376,8 @@ async def get_acquisitions(cik: str):
 
             if doc_url:
                 try:
-                    html    = await _fetch_html(doc_url)
-                    parsed  = parse_8k_acquisition(html)
+                    html   = await svc.fetch_exhibit_21_html(doc_url)
+                    parsed = parse_8k_acquisition(html)
                 except Exception:
                     pass  # best-effort; include filing without parsed details
 
@@ -339,38 +390,33 @@ async def get_acquisitions(cik: str):
                 filing_url=doc_url,
             ))
 
-        return results
+    return results
 
 
 # ---------------------------------------------------------------------------
-# Private helpers
+# Private helpers — Neo4j writes
+# (all raw Cypher is in Neo4jService; helpers here only coordinate calls)
 # ---------------------------------------------------------------------------
 
-def _upsert_company(company_data: dict, project_uid: Optional[str] = None):
+
+def _upsert_company_node(company_data: dict, project_uid: str) -> NodeResponse:
     """
-    Create a :Company node in Neo4j, or return the existing one if a node
-    with this CIK already exists.  Always ensures a BELONGS_TO edge to the
-    given project.
+    Return an existing :Company node for this CIK inside the project,
+    or create a new one and link it with BELONGS_TO.
+
+    Deduplication prevents duplicate company nodes when the same CIK is
+    imported more than once into the same project.
     """
     cik    = company_data["cik"]
     name   = company_data["name"]
-    ticker = company_data["tickers"][0] if company_data["tickers"] else ""
+    ticker = (company_data.get("tickers") or [""])[0]
 
     with db.get_session() as session:
         svc = Neo4jService(session)
 
-        # Check for existing node by CIK stored in metadata
-        existing = session.run(
-            "MATCH (n:Company) WHERE n.metadata CONTAINS $cik RETURN n LIMIT 1",
-            cik=cik,
-        ).single()
-
+        existing = svc.find_company_by_cik(cik, project_uid)
         if existing:
-            from services.neo4j_service import _parse_node
-            node = _parse_node(existing["n"])
-            if project_uid:
-                svc.link_node_to_project(node.uid, project_uid)
-            return node
+            return existing
 
         return svc.create_node(NodeCreate(
             label=name,
@@ -388,50 +434,43 @@ def _upsert_company(company_data: dict, project_uid: Optional[str] = None):
         ))
 
 
-def _create_subsidiary(
+def _create_subsidiary_node(
     company_uid: str,
     sub: dict,
-    company_data: dict,
-    project_uid: Optional[str] = None,
-):
-    """Create a :Subsidiary node, wire it to the project, and add the ACQUIRED edge."""
+    parent_name: str,
+    project_uid: str,
+) -> None:
+    """
+    Create a :Subsidiary node, create the [:ACQUIRED] edge from the parent
+    :Company, and wire both to the project via [:BELONGS_TO].
+
+    The BELONGS_TO edge is created automatically by Neo4jService.create_node
+    when project_id is set on the NodeCreate payload.
+    """
     with db.get_session() as session:
         svc = Neo4jService(session)
 
+        is_active = sub.get("is_active", True)
         sub_node = svc.create_node(NodeCreate(
             label=sub["name"],
             type=NodeType.subsidiary,
             risk=RiskLevel.low,
-            details=f"Subsidiary of {company_data['name']}. "
-                    f"Jurisdiction: {sub.get('jurisdiction', 'Unknown')}. "
-                    + ("" if sub.get("is_active", True) else "Marked inactive in Exhibit 21."),
+            details=(
+                f"Subsidiary of {parent_name}. "
+                f"Jurisdiction: {sub.get('jurisdiction', 'Unknown')}."
+                + ("" if is_active else " Marked inactive in Exhibit 21.")
+            ),
             metadata={
                 "jurisdiction": sub.get("jurisdiction", ""),
-                "is_active":    sub.get("is_active", True),
-                "parent_cik":   company_data["cik"],
+                "is_active":    is_active,
                 "source":       "edgar_exhibit_21",
             },
             project_id=project_uid,
         ))
 
-        edge = svc.create_edge(EdgeCreate(
+        svc.create_edge(EdgeCreate(
             source_uid=company_uid,
             target_uid=sub_node.uid,
             type=EdgeType.acquired,
             properties={"source": "edgar_exhibit_21"},
         ))
-
-        return sub_node, edge
-
-
-async def _fetch_html(url: str) -> str:
-    """Fetch a URL and return its text content, respecting EDGAR rate limits."""
-    await asyncio.sleep(0.12)
-    async with httpx.AsyncClient(
-        headers={"User-Agent": "AcquiGraph admin@acquigraph.io"},
-        timeout=30.0,
-        follow_redirects=True,
-    ) as client:
-        resp = await client.get(url)
-        resp.raise_for_status()
-        return resp.text
