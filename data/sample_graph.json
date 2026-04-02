@@ -1,166 +1,333 @@
 {
-  "_comment": "Static snapshot of the Apex Corp M&A scenario. The live version is written by backend/seed.py after risk propagation.",
   "nodes": [
     {
-      "uid": "apex-corp-001",
+      "uid": "1d3cbe0e-337c-4fc2-83e9-06e346653b1b",
       "label": "Apex Corp",
       "type": "company",
-      "risk": "low",
-      "risk_score": 0.0,
+      "risk": "high",
+      "risk_score": 6.28,
       "x": null,
       "y": null,
       "details": "Parent company. Fortune 500 enterprise with active M&A strategy.",
-      "metadata": {"industry": "Technology", "employees": 12000, "founded": 2005},
-      "created_at": null
+      "metadata": {
+        "industry": "Technology",
+        "employees": 12000,
+        "founded": 2005
+      },
+      "created_at": "2026-03-31T16:57:50.141370Z"
     },
     {
-      "uid": "cloudnova-001",
-      "label": "CloudNova",
-      "type": "subsidiary",
-      "risk": "high",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Acquired 2023. Cloud-native startup. Incomplete security onboarding.",
-      "metadata": {"acquisition_year": 2023, "deal_value_usd": 45000000, "employees": 320},
-      "created_at": null
-    },
-    {
-      "uid": "securevault-001",
-      "label": "SecureVault Inc",
-      "type": "subsidiary",
-      "risk": "medium",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Acquired 2024. Enterprise secrets management. Mostly compliant.",
-      "metadata": {"acquisition_year": 2024, "deal_value_usd": 120000000, "employees": 850},
-      "created_at": null
-    },
-    {
-      "uid": "domain-cloudnova-io",
-      "label": "cloudnova.io",
-      "type": "domain",
-      "risk": "critical",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Expired SSL certificate. 4 exposed subdomains including legacy admin panel.",
-      "metadata": {"ssl_expiry": "2023-11-01", "exposed_subdomains": 4, "dnssec": false},
-      "created_at": null
-    },
-    {
-      "uid": "domain-securevault-com",
-      "label": "securevault.com",
-      "type": "domain",
-      "risk": "low",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Clean. DNSSEC enabled. TLS 1.3 only. Monitored.",
-      "metadata": {"ssl_expiry": "2026-08-15", "dnssec": true, "tls_version": "1.3"},
-      "created_at": null
-    },
-    {
-      "uid": "domain-vault-legacy",
-      "label": "vault-legacy.net",
-      "type": "domain",
-      "risk": "critical",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Deprecated REST API still live on /api/v1. No auth on several endpoints.",
-      "metadata": {"ssl_expiry": "2024-03-20", "deprecated_since": "2022-06", "open_endpoints": 7},
-      "created_at": null
-    },
-    {
-      "uid": "ip-cloudnova-16",
-      "label": "10.0.0.0/16",
-      "type": "ip_range",
-      "risk": "high",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "14 open ports detected. No WAF. Telnet (23) and FTP (21) exposed.",
-      "metadata": {"open_ports": [21,22,23,80,443,3306,5432,6379,8080,8443,8888,9200,27017,27018], "waf": false},
-      "created_at": null
-    },
-    {
-      "uid": "ip-securevault-12",
-      "label": "172.16.0.0/12",
-      "type": "ip_range",
-      "risk": "high",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "Range overlaps with Apex Corp internal network — routing conflict risk.",
-      "metadata": {"overlap_with": "apex_internal", "conflicting_hosts": 3, "waf": true},
-      "created_at": null
-    },
-    {
-      "uid": "cloud-aws-us-east-1",
-      "label": "AWS us-east-1",
-      "type": "cloud",
-      "risk": "medium",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "3 public S3 buckets. One contains CloudNova build artifacts with hardcoded keys.",
-      "metadata": {"provider": "AWS", "region": "us-east-1", "public_buckets": 3, "hardcoded_secrets_risk": true},
-      "created_at": null
-    },
-    {
-      "uid": "cloud-azure-eu-west",
-      "label": "Azure EU-West",
-      "type": "cloud",
-      "risk": "low",
-      "risk_score": 0.0,
-      "x": null,
-      "y": null,
-      "details": "GDPR aligned. Private endpoints only. Defender for Cloud enabled.",
-      "metadata": {"provider": "Azure", "region": "eu-west-1", "gdpr_compliant": true, "defender_enabled": true},
-      "created_at": null
-    },
-    {
-      "uid": "vendor-datapipe",
+      "uid": "767797ea-c4ba-4b70-8192-22e4f0ffc6f9",
       "label": "DataPipe Co.",
       "type": "vendor",
       "risk": "medium",
-      "risk_score": 0.0,
+      "risk_score": 5.03,
       "x": null,
       "y": null,
       "details": "Handles PII for Apex. Last security assessment was 6 months ago. Assessment overdue.",
-      "metadata": {"handles_pii": true, "last_assessment": "2025-09-01", "soc2": false},
-      "created_at": null
+      "metadata": {
+        "handles_pii": true,
+        "last_assessment": "2025-09-01",
+        "soc2": false
+      },
+      "created_at": "2026-03-31T16:57:50.950449Z"
     },
     {
-      "uid": "vendor-logstream",
+      "uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "label": "SecureVault Inc",
+      "type": "subsidiary",
+      "risk": "high",
+      "risk_score": 6.75,
+      "x": null,
+      "y": null,
+      "details": "Acquired 2024. Enterprise secrets management. Mostly compliant.",
+      "metadata": {
+        "acquisition_year": 2024,
+        "deal_value_usd": 120000000,
+        "employees": 850
+      },
+      "created_at": "2026-03-31T16:57:50.457326Z"
+    },
+    {
+      "uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "label": "CloudNova",
+      "type": "subsidiary",
+      "risk": "high",
+      "risk_score": 6.34,
+      "x": null,
+      "y": null,
+      "details": "Acquired 2023. Cloud-native startup. Incomplete security onboarding.",
+      "metadata": {
+        "acquisition_year": 2023,
+        "deal_value_usd": 45000000,
+        "employees": 320
+      },
+      "created_at": "2026-03-31T16:57:50.376700Z"
+    },
+    {
+      "uid": "004b182e-3a14-43fc-9a20-0939bc7680a5",
       "label": "LogStream SaaS",
       "type": "vendor",
       "risk": "low",
-      "risk_score": 0.0,
+      "risk_score": 3.31,
       "x": null,
       "y": null,
       "details": "SIEM for CloudNova. SOC 2 Type II certified. Annual pen test on record.",
-      "metadata": {"soc2_type": "II", "last_pentest": "2025-11-01", "data_retention_days": 365},
-      "created_at": null
+      "metadata": {
+        "soc2_type": "II",
+        "last_pentest": "2025-11-01",
+        "data_retention_days": 365
+      },
+      "created_at": "2026-03-31T16:57:51.016686Z"
+    },
+    {
+      "uid": "a48906a5-3f4d-448d-9640-a3c1f27ed166",
+      "label": "AWS us-east-1",
+      "type": "cloud",
+      "risk": "medium",
+      "risk_score": 4.31,
+      "x": null,
+      "y": null,
+      "details": "3 public S3 buckets. One contains CloudNova build artifacts with hardcoded keys.",
+      "metadata": {
+        "provider": "AWS",
+        "region": "us-east-1",
+        "public_buckets": 3,
+        "hardcoded_secrets_risk": true
+      },
+      "created_at": "2026-03-31T16:57:50.866890Z"
+    },
+    {
+      "uid": "95d13cfd-7a20-417d-8609-8e5e8acb1ca5",
+      "label": "10.0.0.0/16",
+      "type": "ip_range",
+      "risk": "medium",
+      "risk_score": 5.57,
+      "x": null,
+      "y": null,
+      "details": "14 open ports detected. No WAF. Telnet (23) and FTP (21) exposed.",
+      "metadata": {
+        "open_ports": [
+          21,
+          22,
+          23,
+          80,
+          443,
+          3306,
+          5432,
+          6379,
+          8080,
+          8443,
+          8888,
+          9200,
+          27017,
+          27018
+        ],
+        "waf": false
+      },
+      "created_at": "2026-03-31T16:57:50.742797Z"
+    },
+    {
+      "uid": "5b81ff7d-48c9-482b-ba47-8ff0032470e8",
+      "label": "cloudnova.io",
+      "type": "domain",
+      "risk": "medium",
+      "risk_score": 5.97,
+      "x": null,
+      "y": null,
+      "details": "Expired SSL certificate. 4 exposed subdomains including legacy admin panel.",
+      "metadata": {
+        "ssl_expiry": "2023-11-01",
+        "exposed_subdomains": 4,
+        "dnssec": false
+      },
+      "created_at": "2026-03-31T16:57:50.570210Z"
+    },
+    {
+      "uid": "17c5d88b-6717-4c29-91ef-09a9591f796d",
+      "label": "Azure EU-West",
+      "type": "cloud",
+      "risk": "medium",
+      "risk_score": 4.56,
+      "x": null,
+      "y": null,
+      "details": "GDPR aligned. Private endpoints only. Defender for Cloud enabled.",
+      "metadata": {
+        "provider": "Azure",
+        "region": "eu-west-1",
+        "gdpr_compliant": true,
+        "defender_enabled": true
+      },
+      "created_at": "2026-03-31T16:57:50.930376Z"
+    },
+    {
+      "uid": "6d6bd536-78e8-4712-b806-edcb2f0d7b18",
+      "label": "172.16.0.0/12",
+      "type": "ip_range",
+      "risk": "medium",
+      "risk_score": 5.83,
+      "x": null,
+      "y": null,
+      "details": "Range overlaps with Apex Corp internal network \u2014 routing conflict risk.",
+      "metadata": {
+        "overlap_with": "apex_internal",
+        "conflicting_hosts": 3,
+        "waf": true
+      },
+      "created_at": "2026-03-31T16:57:50.807562Z"
+    },
+    {
+      "uid": "e1744a79-1507-46b3-8141-2853b7d17e55",
+      "label": "vault-legacy.net",
+      "type": "domain",
+      "risk": "high",
+      "risk_score": 7.21,
+      "x": null,
+      "y": null,
+      "details": "Deprecated REST API still live on /api/v1. No auth on several endpoints.",
+      "metadata": {
+        "ssl_expiry": "2024-03-20",
+        "deprecated_since": "2022-06",
+        "open_endpoints": 7
+      },
+      "created_at": "2026-03-31T16:57:50.726701Z"
+    },
+    {
+      "uid": "42b24d15-bf5b-4ecf-a390-c3e8337a4bce",
+      "label": "securevault.com",
+      "type": "domain",
+      "risk": "medium",
+      "risk_score": 4.9,
+      "x": null,
+      "y": null,
+      "details": "Clean. DNSSEC enabled. TLS 1.3 only. Monitored.",
+      "metadata": {
+        "ssl_expiry": "2026-08-15",
+        "dnssec": true,
+        "tls_version": "1.3"
+      },
+      "created_at": "2026-03-31T16:57:50.713342Z"
     }
   ],
   "edges": [
-    {"uid": "e-apex-acquired-cloudnova",   "source_uid": "apex-corp-001",       "target_uid": "cloudnova-001",        "type": "acquired",        "properties": {"date": "2023-06-15", "deal_value": 45000000}},
-    {"uid": "e-apex-acquired-securevault", "source_uid": "apex-corp-001",       "target_uid": "securevault-001",      "type": "acquired",        "properties": {"date": "2024-02-01", "deal_value": 120000000}},
-    {"uid": "e-cn-owns-cnio",              "source_uid": "cloudnova-001",        "target_uid": "domain-cloudnova-io",  "type": "owns",            "properties": null},
-    {"uid": "e-cn-owns-ip16",              "source_uid": "cloudnova-001",        "target_uid": "ip-cloudnova-16",      "type": "owns",            "properties": null},
-    {"uid": "e-cn-owns-aws",               "source_uid": "cloudnova-001",        "target_uid": "cloud-aws-us-east-1",  "type": "owns",            "properties": null},
-    {"uid": "e-sv-owns-svcom",             "source_uid": "securevault-001",      "target_uid": "domain-securevault-com","type": "owns",           "properties": null},
-    {"uid": "e-sv-owns-legacy",            "source_uid": "securevault-001",      "target_uid": "domain-vault-legacy",  "type": "owns",            "properties": null},
-    {"uid": "e-sv-owns-ip12",              "source_uid": "securevault-001",      "target_uid": "ip-securevault-12",    "type": "owns",            "properties": null},
-    {"uid": "e-sv-owns-azure",             "source_uid": "securevault-001",      "target_uid": "cloud-azure-eu-west",  "type": "owns",            "properties": null},
-    {"uid": "e-cnio-resolves-ip16",        "source_uid": "domain-cloudnova-io",  "target_uid": "ip-cloudnova-16",      "type": "resolves_to",     "properties": null},
-    {"uid": "e-legacy-resolves-ip12",      "source_uid": "domain-vault-legacy",  "target_uid": "ip-securevault-12",    "type": "resolves_to",     "properties": null},
-    {"uid": "e-apex-depends-datapipe",     "source_uid": "apex-corp-001",        "target_uid": "vendor-datapipe",      "type": "depends_on",      "properties": {"since": "2021-03-01"}},
-    {"uid": "e-cn-depends-logstream",      "source_uid": "cloudnova-001",        "target_uid": "vendor-logstream",     "type": "depends_on",      "properties": {"since": "2022-07-15"}},
-    {"uid": "e-datapipe-provides-apex",    "source_uid": "vendor-datapipe",      "target_uid": "apex-corp-001",        "type": "provides_service","properties": {"service": "PII data processing"}},
-    {"uid": "e-logstream-provides-cn",     "source_uid": "vendor-logstream",     "target_uid": "cloudnova-001",        "type": "provides_service","properties": {"service": "SIEM / log aggregation"}}
+    {
+      "uid": "5d44f7f7-ee76-4759-9a46-6c190c40fba7",
+      "source_uid": "1d3cbe0e-337c-4fc2-83e9-06e346653b1b",
+      "target_uid": "767797ea-c4ba-4b70-8192-22e4f0ffc6f9",
+      "type": "depends_on",
+      "properties": {
+        "since": "2021-03-01"
+      }
+    },
+    {
+      "uid": "5563af0c-779f-4dec-bfd4-87d5bbe48531",
+      "source_uid": "1d3cbe0e-337c-4fc2-83e9-06e346653b1b",
+      "target_uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "type": "acquired",
+      "properties": {
+        "date": "2024-02-01",
+        "deal_value": 120000000
+      }
+    },
+    {
+      "uid": "0cb59cc4-0886-45ba-9799-d1acf527555a",
+      "source_uid": "1d3cbe0e-337c-4fc2-83e9-06e346653b1b",
+      "target_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "type": "acquired",
+      "properties": {
+        "date": "2023-06-15",
+        "deal_value": 45000000
+      }
+    },
+    {
+      "uid": "8a082f7c-cd91-4b57-bd61-03173b9a6bb0",
+      "source_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "target_uid": "004b182e-3a14-43fc-9a20-0939bc7680a5",
+      "type": "depends_on",
+      "properties": {
+        "since": "2022-07-15"
+      }
+    },
+    {
+      "uid": "50f0b33e-a31c-41e2-8f72-89f03a43361c",
+      "source_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "target_uid": "a48906a5-3f4d-448d-9640-a3c1f27ed166",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "49e4bc3b-7030-4829-9fcf-6a257fc265c7",
+      "source_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "target_uid": "95d13cfd-7a20-417d-8609-8e5e8acb1ca5",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "793a112a-da39-4524-8f16-384babf28a13",
+      "source_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "target_uid": "5b81ff7d-48c9-482b-ba47-8ff0032470e8",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "f10dd8ae-5ed0-4ba6-9d20-5dd75f6a3083",
+      "source_uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "target_uid": "17c5d88b-6717-4c29-91ef-09a9591f796d",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "9c1d227d-2c08-467b-91af-e81d3754c876",
+      "source_uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "target_uid": "6d6bd536-78e8-4712-b806-edcb2f0d7b18",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "6f99c783-38ef-4e55-a2df-8a40ea913094",
+      "source_uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "target_uid": "e1744a79-1507-46b3-8141-2853b7d17e55",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "b427e9d8-4e44-44a8-9191-ca72c4dc524d",
+      "source_uid": "f6c9f75d-f171-4463-902d-4724d5b96fdd",
+      "target_uid": "42b24d15-bf5b-4ecf-a390-c3e8337a4bce",
+      "type": "owns",
+      "properties": null
+    },
+    {
+      "uid": "cf97dd8d-2eef-4a4c-b010-e35009971527",
+      "source_uid": "5b81ff7d-48c9-482b-ba47-8ff0032470e8",
+      "target_uid": "95d13cfd-7a20-417d-8609-8e5e8acb1ca5",
+      "type": "resolves_to",
+      "properties": null
+    },
+    {
+      "uid": "57fc16e4-16de-4d49-87e9-55044e506b18",
+      "source_uid": "e1744a79-1507-46b3-8141-2853b7d17e55",
+      "target_uid": "6d6bd536-78e8-4712-b806-edcb2f0d7b18",
+      "type": "resolves_to",
+      "properties": null
+    },
+    {
+      "uid": "f284d995-50c3-432b-9bfc-9689cc3b6285",
+      "source_uid": "767797ea-c4ba-4b70-8192-22e4f0ffc6f9",
+      "target_uid": "1d3cbe0e-337c-4fc2-83e9-06e346653b1b",
+      "type": "provides_service",
+      "properties": {
+        "service": "PII data processing"
+      }
+    },
+    {
+      "uid": "d79cf594-a9cb-4794-9323-19eb2e4a3edf",
+      "source_uid": "004b182e-3a14-43fc-9a20-0939bc7680a5",
+      "target_uid": "40e7ff13-4081-49e7-a07b-961f2ed93b86",
+      "type": "provides_service",
+      "properties": {
+        "service": "SIEM / log aggregation"
+      }
+    }
   ]
 }
