@@ -8,7 +8,6 @@ import FilterBar         from '../components/FilterBar'
 import EdgeLegend        from '../components/EdgeLegend'
 import AddNodeModal      from '../components/AddNodeModal'
 import AddEdgeModal      from '../components/AddEdgeModal'
-import EdgarSearch       from '../components/EdgarSearch'
 import ClusterControls   from '../components/ClusterControls'
 
 /**
@@ -50,6 +49,11 @@ export default function WorkspacePage({ project, onBackToProjects }) {
     setAutoClustered,
     canCluster,
     totalNodeCount,
+    groupBy,
+    setGroupBy,
+    focusMode,
+    activateFocus,
+    deactivateFocus,
   } = useGraph(project.uid)
 
   const [showAddNode,  setShowAddNode]  = useState(false)
@@ -72,13 +76,6 @@ export default function WorkspacePage({ project, onBackToProjects }) {
       setPendingSelectUid(null)
     }
   }, [filteredNodes, pendingSelectUid]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Deselect cluster node once it's been expanded (it's no longer visible)
-  useEffect(() => {
-    if (selectedNode?._isCluster && expandedClusters.has(selectedNode.uid)) {
-      setSelectedNode(null)
-    }
-  }, [expandedClusters, selectedNode, setSelectedNode])
 
   const handleSelectNode = (node) => {
     if (!node) { setSelectedNode(null); return }
@@ -186,10 +183,12 @@ export default function WorkspacePage({ project, onBackToProjects }) {
                 expandedClusters={expandedClusters}
                 isClusteredView={isClusteredView}
                 autoClustered={autoClustered}
+                groupBy={groupBy}
                 onToggleCluster={toggleCluster}
                 onExpandAll={expandAll}
                 onCollapseAll={collapseAll}
                 onSetAutoClustered={setAutoClustered}
+                onSetGroupBy={setGroupBy}
               />
             </section>
           )}
@@ -198,12 +197,6 @@ export default function WorkspacePage({ project, onBackToProjects }) {
           <section>
             <SectionLabel>Edge Types</SectionLabel>
             <EdgeLegend />
-          </section>
-
-          {/* EDGAR import */}
-          <section>
-            <SectionLabel>Import from SEC EDGAR</SectionLabel>
-            <EdgarSearch onImportSuccess={refreshGraph} />
           </section>
 
           <div className="border-t border-[#1e2130]" />
@@ -282,12 +275,30 @@ export default function WorkspacePage({ project, onBackToProjects }) {
           />
         )}
 
+        {/* Focus mode banner */}
+        {focusMode && (
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20
+                          flex items-center gap-3 px-4 py-2 rounded-full
+                          bg-indigo-900/80 border border-indigo-600/60
+                          text-indigo-200 text-xs shadow-lg backdrop-blur-sm">
+            <span>◎ Focus mode — showing local neighborhood</span>
+            <button
+              onClick={() => { deactivateFocus(); setSelectedNode(null) }}
+              className="text-indigo-400 hover:text-white font-medium transition-colors"
+            >
+              Exit focus ✕
+            </button>
+          </div>
+        )}
+
         <NodePanel
           node={selectedNode}
           onClose={() => setSelectedNode(null)}
           onDelete={async (uid) => { await deleteNode(uid) }}
           onToggleCluster={toggleCluster}
           onExpandAndSelect={handleExpandAndSelect}
+          onFocus={activateFocus}
+          focusMode={focusMode}
         />
       </main>
 

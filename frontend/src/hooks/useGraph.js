@@ -3,11 +3,11 @@ import {
   fetchClusteredProjectGraph,
   fetchProjectGraph,
   fetchProjectRiskSummary,
+  fetchNodeNeighbors,
   propagateRisk as apiPropagateRisk,
   createNode as apiCreateNode,
   deleteNode as apiDeleteNode,
   createEdge as apiCreateEdge,
-  deleteEdge as apiDeleteEdge,
   exportGraph as apiExportGraph,
 } from '../utils/api'
 
@@ -59,6 +59,13 @@ export function useGraph(projectUid) {
   // True once the server has confirmed the graph is large enough to cluster;
   // stays true even when autoClustered is turned off so the controls remain visible.
   const [canCluster, setCanCluster] = useState(false)
+  // Clustering strategy: "jurisdiction" | "risk" | "type"
+  const [groupBy, _setGroupBy] = useState('jurisdiction')
+  const groupByRef = useRef('jurisdiction')
+
+  // Focus mode: show only a node + its N-hop neighborhood
+  const [focusMode, setFocusMode] = useState(false)
+  const [focusGraph, setFocusGraph] = useState(null)  // {nodes, edges} subgraph
 
   // Filters
   const [search,      setSearch]      = useState('')
@@ -74,7 +81,7 @@ export function useGraph(projectUid) {
     try {
       let clustered
       if (autoClusteredRef.current) {
-        clustered = await fetchClusteredProjectGraph(projectUid)
+        clustered = await fetchClusteredProjectGraph(projectUid, groupByRef.current)
         // Track whether this project is large enough to ever be clustered
         if (clustered.is_clustered) setCanCluster(true)
       } else {
@@ -92,24 +99,25 @@ export function useGraph(projectUid) {
       setIsClusteredView(clustered.is_clustered)
       setExpandedClusters(new Set())
       setFullGraph(null)
+      setFocusMode(false)
+      setFocusGraph(null)
       setRiskSummary(summary)
     } catch {
       setError('Cannot reach the backend. Is it running on :8000?')
     } finally {
       setLoading(false)
     }
-  }, [projectUid]) // autoClusteredRef is a ref — intentionally not in deps
+  }, [projectUid]) // refs are intentionally not in deps
 
   /** Switch between clustered and full-graph view; triggers a re-fetch. */
   const setAutoClustered = useCallback(async (val) => {
     autoClusteredRef.current = val
     _setAutoClustered(val)
-    // refreshGraph reads autoClusteredRef so no dep needed
     setLoading(true); setError(null)
     try {
       let clustered
       if (val) {
-        clustered = await fetchClusteredProjectGraph(projectUid)
+        clustered = await fetchClusteredProjectGraph(projectUid, groupByRef.current)
         if (clustered.is_clustered) setCanCluster(true)
       } else {
         const full = await fetchProjectGraph(projectUid)
@@ -125,6 +133,32 @@ export function useGraph(projectUid) {
       setIsClusteredView(clustered.is_clustered)
       setExpandedClusters(new Set())
       setFullGraph(null)
+      setFocusMode(false)
+      setFocusGraph(null)
+      setRiskSummary(summary)
+    } catch {
+      setError('Cannot reach the backend. Is it running on :8000?')
+    } finally {
+      setLoading(false)
+    }
+  }, [projectUid])
+
+  /** Change the clustering strategy and re-fetch (only when auto-cluster is on). */
+  const setGroupBy = useCallback(async (val) => {
+    groupByRef.current = val
+    _setGroupBy(val)
+    if (!autoClusteredRef.current) return  // full graph loaded — no re-fetch needed
+    setLoading(true); setError(null)
+    try {
+      const clustered = await fetchClusteredProjectGraph(projectUid, val)
+      if (clustered.is_clustered) setCanCluster(true)
+      const summary = await fetchProjectRiskSummary(projectUid)
+      setClusterData(clustered)
+      setIsClusteredView(clustered.is_clustered)
+      setExpandedClusters(new Set())
+      setFullGraph(null)
+      setFocusMode(false)
+      setFocusGraph(null)
       setRiskSummary(summary)
     } catch {
       setError('Cannot reach the backend. Is it running on :8000?')
@@ -178,6 +212,28 @@ export function useGraph(projectUid) {
   }, [expandedClusters, fullGraph, projectUid])
 
   // ------------------------------------------------------------------
+  // Focus mode
+  // ------------------------------------------------------------------
+
+  /**
+   * Enter focus mode: show only the given node + its 2-hop neighborhood.
+   * Deactivates clustering while focus is active.
+   */
+  const activateFocus = useCallback(async (uid) => {
+    try {
+      const graph = await fetchNodeNeighbors(uid, 2)
+      setFocusGraph(graph)
+      setFocusMode(true)
+    } catch { /* silently ignore — stay in current view */ }
+  }, [])
+
+  /** Exit focus mode and return to the normal (clustered or full) view. */
+  const deactivateFocus = useCallback(() => {
+    setFocusMode(false)
+    setFocusGraph(null)
+  }, [])
+
+  // ------------------------------------------------------------------
   // Derived: visible nodes (cluster-aware)
   // ------------------------------------------------------------------
 
@@ -189,15 +245,15 @@ export function useGraph(projectUid) {
     if (!isClusteredView) return result  // all nodes already in unclustered_nodes
 
     for (const cluster of clusterData.clusters) {
-      if (expandedClusters.has(cluster.id)) {
-        // Insert real child nodes from the full graph cache
-        if (fullGraph) {
-          const childSet = new Set(cluster.child_uids)
-          result.push(...fullGraph.nodes.filter(n => childSet.has(n.uid)))
-        }
-      } else {
-        // Insert virtual cluster node
-        result.push(makeClusterNode(cluster))
+      const isExpanded = expandedClusters.has(cluster.id)
+      // Cluster hub node is always present — it becomes the hub when expanded
+      const clusterNode = makeClusterNode(cluster)
+      result.push(isExpanded ? { ...clusterNode, _isExpanded: true } : clusterNode)
+
+      if (isExpanded && fullGraph) {
+        // Also add the real child nodes that fan out from the hub
+        const childSet = new Set(cluster.child_uids)
+        result.push(...fullGraph.nodes.filter(n => childSet.has(n.uid)))
       }
     }
 
@@ -222,12 +278,21 @@ export function useGraph(projectUid) {
     for (const edge of clusterData.edges) {
       const tgtCluster = clusterMap.get(edge.target_uid)
 
-      if (tgtCluster && expandedClusters.has(tgtCluster.id) && fullGraph) {
-        // Replace synthetic cluster edge with original per-child edges
-        const childSet = new Set(tgtCluster.child_uids)
-        for (const fe of fullGraph.edges) {
-          if (fe.source_uid === edge.source_uid && childSet.has(fe.target_uid)) {
-            if (!seen.has(fe.uid)) { seen.add(fe.uid); result.push(fe) }
+      if (tgtCluster && expandedClusters.has(tgtCluster.id)) {
+        // Keep the parent → cluster hub edge so the hub stays tethered
+        if (!seen.has(edge.uid)) { seen.add(edge.uid); result.push(edge) }
+        // Add virtual hub → child spoke edges
+        for (const childUid of tgtCluster.child_uids) {
+          const vId = `__hub__${tgtCluster.id}__${childUid}`
+          if (!seen.has(vId)) {
+            seen.add(vId)
+            result.push({
+              uid:        vId,
+              source_uid: tgtCluster.id,
+              target_uid: childUid,
+              type:       'acquired',
+              properties: { virtual: true },
+            })
           }
         }
       } else {
@@ -235,7 +300,7 @@ export function useGraph(projectUid) {
       }
     }
 
-    // Add intra-cluster edges for expanded clusters
+    // Add real intra-cluster edges (child → child) for expanded clusters
     for (const cluster of clusterData.clusters) {
       if (!expandedClusters.has(cluster.id) || !fullGraph) continue
       const childSet = new Set(cluster.child_uids)
@@ -250,10 +315,18 @@ export function useGraph(projectUid) {
   }, [clusterData, fullGraph, expandedClusters, isClusteredView])
 
   // ------------------------------------------------------------------
-  // Filtering (applied on top of visible set)
+  // Filtering (applied on top of visible set; focus mode overrides)
   // ------------------------------------------------------------------
 
   const filteredNodes = useMemo(() => {
+    // Focus mode: bypass clustering/filters, show only the focus subgraph
+    if (focusMode && focusGraph) {
+      return focusGraph.nodes.filter(n => {
+        if (search && !n.label.toLowerCase().includes(search.toLowerCase())) return false
+        return true
+      })
+    }
+
     return visibleNodes.filter(n => {
       // Virtual cluster nodes: only filter by risk level, not type or search
       if (n._isCluster) {
@@ -264,19 +337,23 @@ export function useGraph(projectUid) {
       if (activeRisk && n.risk !== activeRisk) return false
       return true
     })
-  }, [visibleNodes, search, activeTypes, activeRisk])
+  }, [visibleNodes, search, activeTypes, activeRisk, focusMode, focusGraph])
 
   const visibleUids = useMemo(
     () => new Set(filteredNodes.map(n => n.uid)),
     [filteredNodes],
   )
 
-  const filteredEdges = useMemo(
-    () => visibleEdges.filter(
+  const filteredEdges = useMemo(() => {
+    if (focusMode && focusGraph) {
+      return focusGraph.edges.filter(
+        e => visibleUids.has(e.source_uid) && visibleUids.has(e.target_uid),
+      )
+    }
+    return visibleEdges.filter(
       e => visibleUids.has(e.source_uid) && visibleUids.has(e.target_uid),
-    ),
-    [visibleEdges, visibleUids],
-  )
+    )
+  }, [visibleEdges, visibleUids, focusMode, focusGraph])
 
   // ------------------------------------------------------------------
   // Node CRUD — re-fetch after mutations to keep clustering accurate
@@ -302,11 +379,6 @@ export function useGraph(projectUid) {
     const edge = await apiCreateEdge(data)
     await refreshGraph()
     return edge
-  }, [refreshGraph])
-
-  const deleteEdge = useCallback(async (uid) => {
-    await apiDeleteEdge(uid)
-    await refreshGraph()
   }, [refreshGraph])
 
   // ------------------------------------------------------------------
@@ -368,7 +440,7 @@ export function useGraph(projectUid) {
     filteredNodes, filteredEdges,
     refreshGraph,
     addNode, deleteNode,
-    addEdge, deleteEdge,
+    addEdge,
     propagateRisk,
     exportGraph,
     // Cluster-specific
@@ -383,5 +455,11 @@ export function useGraph(projectUid) {
     setAutoClustered,
     canCluster,
     totalNodeCount,
+    groupBy,
+    setGroupBy,
+    // Focus mode
+    focusMode,
+    activateFocus,
+    deactivateFocus,
   }
 }

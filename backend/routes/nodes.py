@@ -5,7 +5,7 @@ from typing import Generator, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from database import db
-from models.graph import NodeCreate, NodeResponse, NodeType, RiskLevel
+from models.graph import GraphResponse, NodeCreate, NodeResponse, NodeType, RiskLevel
 from services.neo4j_service import Neo4jService
 
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
@@ -58,3 +58,19 @@ def delete_node(uid: str, svc: Neo4jService = Depends(get_service)):
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Node '{uid}' not found.")
     return {"deleted": True, "uid": uid}
+
+
+@router.get("/{uid}/neighbors", response_model=GraphResponse)
+def get_node_neighbors(
+    uid: str,
+    depth: int = Query(default=2, ge=1, le=5),
+    svc: Neo4jService = Depends(get_service),
+):
+    """
+    Return the subgraph reachable within *depth* hops from the node with
+    the given uid (default 2, max 5).  The response always includes the
+    start node itself plus all nodes and edges reachable within that radius.
+    Useful for focus mode in the frontend — renders a local neighborhood
+    without loading the full project graph.
+    """
+    return svc.get_neighbors(uid=uid, depth=depth)

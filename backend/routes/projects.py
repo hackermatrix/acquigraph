@@ -98,21 +98,24 @@ def get_project_graph(uid: str, svc: Neo4jService = Depends(get_service)):
 def get_clustered_project_graph(
     uid: str,
     cluster_threshold: int = 30,
+    group_by: str = "jurisdiction",
     svc: Neo4jService = Depends(get_service),
 ):
     """
-    Return the project graph with :Subsidiary nodes grouped into jurisdiction
-    clusters when the total node count meets or exceeds *cluster_threshold*
-    (default 30).
+    Return the project graph with nodes grouped into clusters when the total
+    node count meets or exceeds *cluster_threshold* (default 30).
+
+    **group_by** controls the clustering strategy:
+    - ``jurisdiction`` (default) — :Subsidiary nodes grouped by jurisdiction.
+    - ``risk``         — :Subsidiary nodes grouped by risk level.
+    - ``type``         — all non-:Company nodes grouped by node type.
 
     When clustering is applied (``is_clustered=True``):
-    - ``clusters`` — one entry per jurisdiction group (≥ 3 subsidiaries) plus
-      an "Other" bucket for smaller groups.  Each cluster carries a
-      ``risk_summary`` breakdown and the list of ``child_uids`` it contains.
-    - ``unclustered_nodes`` — all non-Subsidiary nodes, plus any :Subsidiary
-      with risk = critical or high that should always be individually visible.
-    - ``edges`` — inter-unclustered edges kept as-is; edges whose target has
-      been clustered are rewritten to point at the cluster id instead.
+    - ``clusters`` — one entry per group plus an "Other" bucket for small
+      groups.  Each cluster carries a ``risk_summary`` and ``child_uids``.
+    - ``unclustered_nodes`` — always-visible nodes (critical/high-risk,
+      :Company nodes, and nodes below the min-group threshold).
+    - ``edges`` — rewritten so clustered targets point at the cluster id.
 
     When below the threshold (``is_clustered=False``) the response is
     equivalent to GET /api/projects/{uid}/graph and ``clusters`` is empty.
@@ -120,7 +123,11 @@ def get_clustered_project_graph(
     project = svc.get_project(uid)
     if project is None:
         raise HTTPException(status_code=404, detail=f"Project '{uid}' not found.")
-    return svc.get_clustered_graph(project_uid=uid, cluster_threshold=cluster_threshold)
+    return svc.get_clustered_graph(
+        project_uid=uid,
+        cluster_threshold=cluster_threshold,
+        group_by=group_by,
+    )
 
 
 @router.get("/{uid}/risk/summary", response_model=RiskSummary)

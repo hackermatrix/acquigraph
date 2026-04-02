@@ -587,24 +587,26 @@ class Neo4jService:
         )
 
     def get_clustered_graph(
-        self, project_uid: str, cluster_threshold: int = 30
+        self,
+        project_uid: str,
+        cluster_threshold: int = 30,
+        group_by: str = "jurisdiction",
     ) -> ClusteredGraphResponse:
         """
         Return a clustered graph view for large projects.
 
         When the total node count is below *cluster_threshold* the result is
         identical to the full graph (is_clustered=False).  Above the threshold
-        :Subsidiary nodes are grouped by jurisdiction:
+        nodes are grouped according to *group_by*:
 
-        - Jurisdictions with ≥ 3 subsidiaries → dedicated ClusterInfo node.
-        - Jurisdictions with < 3 subsidiaries → merged into the "Other" cluster.
-        - :Subsidiary nodes with risk = critical or high are always kept
-          unclustered so they remain individually visible.
-        - All non-Subsidiary nodes are always unclustered.
+        - ``jurisdiction`` (default) — :Subsidiary nodes grouped by
+          metadata.jurisdiction; ≥ 3 per group → cluster, < 3 → "Other".
+        - ``risk``         — :Subsidiary nodes grouped by risk level bucket.
+        - ``type``         — all non-:Company nodes grouped by node type.
 
-        Edges are rewritten so that any edge whose target has been clustered
-        becomes an edge from the same source to the cluster id.  Duplicate
-        cluster edges (multiple children → same cluster) are deduplicated.
+        In all strategies, critical/high-risk nodes are kept individually
+        visible (not clustered).  Edges are rewritten so targets that have
+        been clustered point at the cluster id instead, with deduplication.
         """
         from collections import defaultdict
 
@@ -619,58 +621,108 @@ class Neo4jService:
                 is_clustered=False,
             )
 
-        # Split: always-visible vs. eligible for clustering
+        # ------------------------------------------------------------------
+        # Split nodes into clusterable / always-visible
+        # ------------------------------------------------------------------
         clusterable: list[NodeResponse] = []
         unclustered_nodes: list[NodeResponse] = []
 
-        for node in nodes:
-            if (
-                node.type == NodeType.subsidiary
-                and node.risk not in (RiskLevel.critical, RiskLevel.high)
-            ):
-                clusterable.append(node)
-            else:
-                unclustered_nodes.append(node)
+        if group_by == "type":
+            # Extend clustering to all non-Company node types
+            for node in nodes:
+                if (
+                    node.type != NodeType.company
+                    and node.risk not in (RiskLevel.critical, RiskLevel.high)
+                ):
+                    clusterable.append(node)
+                else:
+                    unclustered_nodes.append(node)
+        else:
+            # jurisdiction / risk: only cluster non-critical/high subsidiaries
+            for node in nodes:
+                if (
+                    node.type == NodeType.subsidiary
+                    and node.risk not in (RiskLevel.critical, RiskLevel.high)
+                ):
+                    clusterable.append(node)
+                else:
+                    unclustered_nodes.append(node)
 
-        # Group clusterable subsidiaries by jurisdiction
-        by_jurisdiction: dict[str, list[NodeResponse]] = defaultdict(list)
+        # ------------------------------------------------------------------
+        # Build group key per node
+        # ------------------------------------------------------------------
+        _TYPE_LABELS: dict[str, str] = {
+            "subsidiary":  "Subsidiaries",
+            "domain":      "Domains",
+            "ip_range":    "IP Ranges",
+            "cloud_asset": "Cloud Assets",
+            "vendor":      "Vendors",
+        }
+        _RISK_LABELS: dict[str, str] = {
+            "critical": "Critical Risk",
+            "high":     "High Risk",
+            "medium":   "Medium Risk",
+            "low":      "Low Risk",
+        }
+
+        def _group_key(node: NodeResponse) -> str:
+            if group_by == "jurisdiction":
+                return (
+                    (node.metadata or {}).get("jurisdiction") or "Unknown"
+                ).strip() or "Unknown"
+            if group_by == "risk":
+                return node.risk.value
+            return node.type.value  # "type" strategy
+
+        def _cluster_label(key: str) -> str:
+            if group_by == "jurisdiction":
+                return f"{key} Subsidiaries"
+            if group_by == "risk":
+                return _RISK_LABELS.get(key, f"{key.capitalize()} Risk") + " Nodes"
+            return _TYPE_LABELS.get(key, key.replace("_", " ").title())
+
+        def _cluster_id(key: str) -> str:
+            safe = re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_")
+            return f"cluster_{group_by}_{safe}"
+
+        # Minimum group size to form a dedicated cluster (jurisdiction needs 3;
+        # risk/type are already meaningful at 2)
+        min_size = 3 if group_by == "jurisdiction" else 2
+
+        by_group: dict[str, list[NodeResponse]] = defaultdict(list)
         for node in clusterable:
-            jurisdiction = (
-                (node.metadata or {}).get("jurisdiction") or "Unknown"
-            ).strip() or "Unknown"
-            by_jurisdiction[jurisdiction].append(node)
+            by_group[_group_key(node)].append(node)
 
+        # ------------------------------------------------------------------
+        # Build ClusterInfo objects
+        # ------------------------------------------------------------------
         clusters: list[ClusterInfo] = []
-        # uid → cluster id for edge rewriting
         clustered_uid_to_cluster: dict[str, str] = {}
         other_nodes: list[NodeResponse] = []
 
-        for jurisdiction, jur_nodes in by_jurisdiction.items():
-            if len(jur_nodes) >= 3:
-                cluster_id = (
-                    "cluster_"
-                    + re.sub(r"[^A-Za-z0-9]+", "_", jurisdiction).strip("_")
-                )
+        for key, group_nodes in by_group.items():
+            if len(group_nodes) >= min_size:
+                cluster_id = _cluster_id(key)
                 risk_summary: dict[str, int] = {
                     "critical": 0, "high": 0, "medium": 0, "low": 0
                 }
                 child_uids: list[str] = []
-                for n in jur_nodes:
+                for n in group_nodes:
                     risk_summary[n.risk.value] += 1
                     child_uids.append(n.uid)
                     clustered_uid_to_cluster[n.uid] = cluster_id
                 clusters.append(
                     ClusterInfo(
                         id=cluster_id,
-                        label=f"{jurisdiction} Subsidiaries",
-                        jurisdiction=jurisdiction,
-                        count=len(jur_nodes),
+                        label=_cluster_label(key),
+                        jurisdiction=key,   # repurposed: stores the group key
+                        count=len(group_nodes),
                         risk_summary=risk_summary,
                         child_uids=child_uids,
                     )
                 )
             else:
-                other_nodes.extend(jur_nodes)
+                other_nodes.extend(group_nodes)
 
         if other_nodes:
             risk_summary = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -678,11 +730,11 @@ class Neo4jService:
             for n in other_nodes:
                 risk_summary[n.risk.value] += 1
                 child_uids.append(n.uid)
-                clustered_uid_to_cluster[n.uid] = "cluster_Other"
+                clustered_uid_to_cluster[n.uid] = "cluster_other"
             clusters.append(
                 ClusterInfo(
-                    id="cluster_Other",
-                    label="Other Subsidiaries",
+                    id="cluster_other",
+                    label="Other Nodes",
                     jurisdiction="Other",
                     count=len(other_nodes),
                     risk_summary=risk_summary,
@@ -690,7 +742,9 @@ class Neo4jService:
                 )
             )
 
+        # ------------------------------------------------------------------
         # Rewrite edges
+        # ------------------------------------------------------------------
         output_edges: list[EdgeResponse] = []
         seen_cluster_edges: set[tuple[str, str, str]] = set()
 
@@ -699,10 +753,8 @@ class Neo4jService:
             tgt_cluster = clustered_uid_to_cluster.get(edge.target_uid)
 
             if src_cluster is None and tgt_cluster is None:
-                # Both unclustered — keep as-is
                 output_edges.append(edge)
             elif src_cluster is None and tgt_cluster is not None:
-                # Parent → clustered child — redirect to cluster
                 dedup_key = (edge.source_uid, tgt_cluster, edge.type.value)
                 if dedup_key not in seen_cluster_edges:
                     seen_cluster_edges.add(dedup_key)
@@ -715,7 +767,7 @@ class Neo4jService:
                             properties={"clustered": True},
                         )
                     )
-            # clustered → anything: omit (intra-cluster or reverse cluster edges)
+            # clustered → anything: omit (intra-cluster or reverse edges)
 
         return ClusteredGraphResponse(
             clusters=clusters,

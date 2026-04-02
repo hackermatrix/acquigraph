@@ -79,12 +79,12 @@ function ClusterPanel({ node, onClose, onToggleCluster, onExpandAndSelect }) {
       <div className="px-4 py-2 border-t border-[#1e2130]">
         <button
           onClick={() => onToggleCluster(node.uid)}
-          className="w-full text-xs py-1.5 px-3 rounded
-                     bg-amber-900/30 hover:bg-amber-900/60
-                     border border-amber-700/50 hover:border-amber-500
-                     text-amber-300 transition-colors font-medium"
+          className={`w-full text-xs py-1.5 px-3 rounded border transition-colors font-medium
+            ${node._isExpanded
+              ? 'bg-amber-900/50 border-amber-600 text-amber-200 hover:bg-amber-900/80'
+              : 'bg-amber-900/30 border-amber-700/50 text-amber-300 hover:bg-amber-900/60 hover:border-amber-500'}`}
         >
-          Expand cluster
+          {node._isExpanded ? '▲ Collapse cluster' : '▼ Expand cluster'}
         </button>
       </div>
 
@@ -136,9 +136,11 @@ function ClusterPanel({ node, onClose, onToggleCluster, onExpandAndSelect }) {
  *   onDelete:          (uid: string) => void,
  *   onToggleCluster:   (id: string) => void,
  *   onExpandAndSelect: (clusterId: string, nodeUid: string) => void,
+ *   onFocus:           (uid: string) => void,
+ *   focusMode:         boolean,
  * }} props
  */
-export default function NodePanel({ node, onClose, onDelete, onToggleCluster, onExpandAndSelect }) {
+export default function NodePanel({ node, onClose, onDelete, onToggleCluster, onExpandAndSelect, onFocus, focusMode }) {
   const [attackPaths, setAttackPaths] = useState(null)
   const [loadingPaths, setLoadingPaths] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -219,6 +221,19 @@ export default function NodePanel({ node, onClose, onDelete, onToggleCluster, on
               backgroundColor: riskCfg.color,
             }} />
         </div>
+      </div>
+
+      {/* Focus button */}
+      <div className="px-4 py-2 border-t border-[#1e2130]">
+        <button
+          onClick={() => onFocus?.(node.uid)}
+          className={`w-full text-xs py-1.5 px-3 rounded border transition-colors
+            ${focusMode
+              ? 'bg-indigo-900/60 border-indigo-600 text-indigo-300'
+              : 'bg-[#1a1d2e] border-[#2d3048] text-gray-400 hover:border-indigo-500 hover:text-indigo-300'}`}
+        >
+          {focusMode ? '◎ Focused view' : '◎ Focus on this node'}
+        </button>
       </div>
 
       {/* Details */}

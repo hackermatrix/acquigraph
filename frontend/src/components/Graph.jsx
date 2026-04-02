@@ -140,14 +140,16 @@ export default function Graph({
       const saved = prevPos[n.uid]
       if (saved) return { ...n, x: saved.x, y: saved.y, vx: 0, vy: 0 }
 
-      // Newly-expanded child: start at parent cluster's last position
+      // Newly-expanded child: start in a ring around the cluster node's position
       const parentId = clusterOfChild[n.uid]
       if (parentId) {
         const cp = prevPos[parentId]
-        if (cp) {
-          const j = (Math.random() - 0.5) * 30
-          return { ...n, x: cp.x + j, y: cp.y + j, vx: 0, vy: 0 }
-        }
+        // Fall back to SVG centre only if the cluster was never ticked
+        const baseX = cp ? cp.x : width / 2
+        const baseY = cp ? cp.y : height / 2
+        const angle = Math.random() * 2 * Math.PI
+        const r     = 30 + Math.random() * 50   // 30–80 px from cluster
+        return { ...n, x: baseX + Math.cos(angle) * r, y: baseY + Math.sin(angle) * r, vx: 0, vy: 0 }
       }
 
       // Newly-collapsed cluster: start at centroid of its children
@@ -161,7 +163,9 @@ export default function Graph({
         }
       }
 
-      return { ...n }
+      // Brand-new node (no prior position): place near SVG centre so D3
+      // doesn't default to (0, 0) which can appear off-screen after zoom
+      return { ...n, x: width / 2 + (Math.random() - 0.5) * 80, y: height / 2 + (Math.random() - 0.5) * 80 }
     })
 
     const uidIndex = Object.fromEntries(simNodes.map(n => [n.uid, n]))
@@ -269,21 +273,23 @@ export default function Graph({
     // ---- Cluster node rendering ----
     const clusterEl = nodeEl.filter(d => d._isCluster)
 
-    // Outer dashed ring — visual cue for "expandable"
+    // Outer dashed ring — dimmer when acting as hub (expanded)
     clusterEl.append('circle')
       .attr('r', CLUSTER_RADIUS + 10)
       .attr('fill', 'none')
       .attr('stroke', d => RISK_CONFIG[d.risk]?.color ?? NODE_CONFIG.subsidiary.color)
-      .attr('stroke-width', 1.5).attr('stroke-opacity', 0.5)
+      .attr('stroke-width', 1.5)
+      .attr('stroke-opacity', d => d._isExpanded ? 0.2 : 0.5)
       .attr('stroke-dasharray', '6,4')
 
-    // Body fill
+    // Body fill — more transparent when acting as a hub
     clusterEl.append('circle')
       .attr('r', CLUSTER_RADIUS)
       .attr('fill', NODE_CONFIG.subsidiary.color)
-      .attr('fill-opacity', 0.18)
+      .attr('fill-opacity', d => d._isExpanded ? 0.08 : 0.18)
       .attr('stroke', d => RISK_CONFIG[d.risk]?.color ?? '#6b7280')
       .attr('stroke-width', 2)
+      .attr('stroke-dasharray', d => d._isExpanded ? '5,3' : null)
 
     // Stack icon
     clusterEl.append('text')
@@ -313,11 +319,11 @@ export default function Graph({
       .attr('font-size', 10).attr('fill', '#d1d5db').attr('pointer-events', 'none')
       .text(d => trunc(d.label, 24))
 
-    // "dbl-click to expand" hint
+    // Expand / collapse hint
     clusterEl.append('text')
       .attr('text-anchor', 'middle').attr('y', CLUSTER_RADIUS + 26)
       .attr('font-size', 8).attr('fill', '#4b5563').attr('pointer-events', 'none')
-      .text('dbl-click to expand')
+      .text(d => d._isExpanded ? 'dbl-click to collapse' : 'dbl-click to expand')
 
     // ---- Selection ring group (rendered on top) ----
     g.append('g').attr('class', 'selection')

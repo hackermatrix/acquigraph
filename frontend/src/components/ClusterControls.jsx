@@ -1,11 +1,18 @@
 import { RISK_CONFIG } from '../utils/constants'
 
+const GROUP_BY_OPTIONS = [
+  { value: 'jurisdiction', label: 'By Jurisdiction' },
+  { value: 'risk',         label: 'By Risk Level'  },
+  { value: 'type',         label: 'By Node Type'   },
+]
+
 /**
  * ClusterControls — sidebar section for managing cluster visibility.
  *
  * Rendered only when the project graph is large enough to be clustered
  * (canCluster=true).  Provides:
  *   - Auto-cluster toggle (switch between clustered and full view)
+ *   - Grouping strategy dropdown
  *   - Expand All / Collapse All shortcuts
  *   - Per-cluster row with risk indicator and individual toggle
  *
@@ -14,10 +21,12 @@ import { RISK_CONFIG } from '../utils/constants'
  *   expandedClusters:      Set<string>,
  *   isClusteredView:       boolean,
  *   autoClustered:         boolean,
+ *   groupBy:               string,
  *   onToggleCluster:       (id: string) => void,
  *   onExpandAll:           () => void,
  *   onCollapseAll:         () => void,
  *   onSetAutoClustered:    (val: boolean) => void,
+ *   onSetGroupBy:          (val: string) => void,
  * }} props
  */
 export default function ClusterControls({
@@ -25,10 +34,12 @@ export default function ClusterControls({
   expandedClusters,
   isClusteredView,
   autoClustered,
+  groupBy,
   onToggleCluster,
   onExpandAll,
   onCollapseAll,
   onSetAutoClustered,
+  onSetGroupBy,
 }) {
   const allExpanded  = clusters.length > 0 && clusters.every(c => expandedClusters.has(c.id))
   const noneExpanded = clusters.every(c => !expandedClusters.has(c.id))
@@ -59,6 +70,24 @@ export default function ClusterControls({
           />
         </button>
       </div>
+
+      {/* Grouping strategy — only when auto-cluster is on */}
+      {autoClustered && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] text-gray-400 flex-shrink-0">Group by</span>
+          <select
+            value={groupBy}
+            onChange={e => onSetGroupBy(e.target.value)}
+            className="flex-1 text-[10px] bg-[#1a1d2e] border border-[#2d3048]
+                       text-gray-300 rounded px-1.5 py-1
+                       focus:outline-none focus:border-indigo-600"
+          >
+            {GROUP_BY_OPTIONS.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {/* Expand All / Collapse All — only when clustering is active */}
       {isClusteredView && clusters.length > 0 && (
