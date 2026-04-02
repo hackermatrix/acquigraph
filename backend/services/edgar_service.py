@@ -17,6 +17,7 @@ import re
 from typing import Optional
 
 import httpx
+from bs4 import BeautifulSoup
 
 _USER_AGENT   = "AcquiGraph admin@acquigraph.io"
 _RATE_LIMIT_S = 0.12   # seconds between requests
@@ -35,6 +36,26 @@ def _pad_cik(cik: str | int) -> str:
 def _accession_path(accession_number: str) -> str:
     """Convert '0001234567-24-000001' → '000123456724000001' (no dashes)."""
     return accession_number.replace("-", "")
+
+
+def _parse_display_name(display: str) -> tuple[str, str]:
+    """
+    Parse an EDGAR display_name string into (company_name, ticker).
+
+    EFTS format: "Company Name  (TICKER)  (CIK 0000320193)"
+    or without ticker: "Company Name  (CIK 0000320193)"
+    """
+    # Strip the trailing "(CIK NNNNNNNNNN)" portion
+    name_part = re.sub(r"\s*\(CIK\s+\d+\)\s*$", "", display).strip()
+    # Extract optional ticker symbol "(1-5 uppercase letters)" at the end
+    ticker_match = re.search(r"\(([A-Z]{1,5})\)\s*$", name_part)
+    if ticker_match:
+        ticker = ticker_match.group(1)
+        company_name = name_part[: ticker_match.start()].strip()
+    else:
+        ticker = ""
+        company_name = name_part
+    return company_name, ticker
 
 
 class EdgarService:
@@ -111,20 +132,26 @@ class EdgarService:
         hits = data.get("hits", {}).get("hits", [])
         seen_ciks: set[str] = set()
         results: list[dict] = []
-
         for hit in hits:
             src = hit.get("_source", {})
-            cik = str(src.get("entity_id", "")).strip()
+            # EFTS stores CIKs in a list under 'ciks'
+            ciks = src.get("ciks", [])
+            if not ciks:
+                continue
+            cik = str(ciks[0]).strip()
             if not cik or cik in seen_ciks:
                 continue
             seen_ciks.add(cik)
 
+            # display_names format: "Company Name  (TICKER)  (CIK 0000320193)"
+            raw_display = (src.get("display_names") or [""])[0]
+            company_name, ticker = _parse_display_name(raw_display)
+
             results.append({
-                "company_name":    src.get("display_names", [src.get("entity_name", "")])[0]
-                                   if src.get("display_names") else src.get("entity_name", ""),
+                "company_name":    company_name or raw_display,
                 "cik":             _pad_cik(cik),
-                "ticker":          src.get("ticker", ""),
-                "sic_description": src.get("category", ""),
+                "ticker":          ticker,
+                "sic_description": "",
             })
 
             if len(results) >= 10:
@@ -298,25 +325,23 @@ class EdgarService:
         self, cik: str, accession_number: str
     ) -> list[dict]:
         """
-        Fetch the filing index JSON and return all attached documents.
+        Fetch the filing index page and return all attached documents.
+
+        Uses the HTML index (``{accession}-index.htm``) because EDGAR does not
+        expose a stable JSON index endpoint.  The accession number directory
+        path uses no dashes while the index filename uses the dashed form.
 
         Each entry: filename, description, url, type
         """
         cik_raw  = str(int(cik))   # strip leading zeros for the URL path
-        acc_path = _accession_path(accession_number)
-        url      = (
-            f"https://www.sec.gov/cgi-bin/browse-edgar"
-            f"?action=getcompany&CIK={cik_raw}"
-            f"&type=&dateb=&owner=include&count=1"
-        )
-        # Use the filing index JSON directly — more reliable than HTML scraping
+        acc_path = _accession_path(accession_number)   # no dashes
+        # EDGAR index filename uses the DASHED accession number
         index_url = (
             f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/"
-            f"{acc_path}/{acc_path}-index.json"
+            f"{acc_path}/{accession_number}-index.htm"
         )
         try:
             resp = await self._get(index_url)
-            data = resp.json()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
                 return []
@@ -324,18 +349,27 @@ class EdgarService:
         except Exception as exc:
             raise RuntimeError(f"Filing index request error: {exc}") from exc
 
-        directory = data.get("directory", {})
-        items     = directory.get("item", [])
-        base_url  = f"https://www.sec.gov{directory.get('name', '')}"
-
+        soup = BeautifulSoup(resp.text, "lxml")
         documents: list[dict] = []
-        for item in items:
-            name = item.get("name", "")
+        for row in soup.select("table tr"):
+            cells = row.find_all("td")
+            if len(cells) < 4:
+                continue
+            # Columns: seq | description | filename | type | size
+            desc     = cells[1].get_text(strip=True)
+            type_col = cells[3].get_text(strip=True)
+            link     = cells[2].find("a")
+            if link is None:
+                continue
+            href = link.get("href", "")
+            filename = link.get_text(strip=True)
+            # hrefs are already full /Archives/... paths
+            url = f"https://www.sec.gov{href}" if href.startswith("/") else href
             documents.append({
-                "filename":    name,
-                "description": item.get("type", ""),
-                "url":         f"https://www.sec.gov/Archives/edgar/data/{cik_raw}/{acc_path}/{name}",
-                "type":        item.get("type", ""),
+                "filename":    filename,
+                "description": desc,
+                "url":         url,
+                "type":        type_col,
             })
 
         return documents
